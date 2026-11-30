@@ -394,7 +394,7 @@
     },
     {
       "name": "ontology_list_objects",
-      "description": "List published Object Types in one authorized Ontology Project.",
+      "description": "List published Object Types and enabled inference rules in one authorized Ontology Project.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -445,7 +445,7 @@
     },
     {
       "name": "ontology_query_objects",
-      "description": "Query one published Object Type with bounded pagination and Property-id equality filters.",
+      "description": "Query one published Object Type with bounded pagination and Property-id equality filters. Use the rules from ontology_list_objects to find source types for inferred membership. Record inferredTypes identify which rules matched.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -487,6 +487,22 @@
         "required": [
           "project_id",
           "object_type_id"
+        ]
+      }
+    },
+    {
+      "name": "ontology_search_knowledge",
+      "description": "Search RAGFlow for relevant chunks of accessible Ontology project files. Returns excerpts, citation ids, and the knowledgeBaseId/documentId keys for related Ontology records.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "description": "The user’s document search question, with any follow-up reference resolved."
+          }
+        },
+        "required": [
+          "question"
         ]
       }
     },

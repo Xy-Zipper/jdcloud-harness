@@ -51,7 +51,9 @@ User workspaces and account-managed Skills default to `$DSH_HOME/account-workspa
 
 The sidebar uses Ontology account controls at the top and More at the bottom. More opens Panel settings and, for Ontology administrators, the dedicated Skills page. The bundle disables the official account UI and its notifications.
 
-Agent chat retrieves project documents and displays clickable citations. A published Skill uses its released role and knowledge-base scope for full-page iframes, floating chat widgets, and a server API with key-owned session history. The API returns JSON by default and offers SSE answer deltas on request. See [Knowledge Skill integration](../../../EXTERNAL_API.md#knowledge-skill-integration).
+The published Skill iframe serves the standard Harness application with a native composer, attachments, and citations. It requires a valid SK Key and reopens the native conversations saved for that key. Each key has its own Workspace. The parent website and key are checked during the visit. The Agent uses the published role and its selected knowledge bases. The server API supports key-owned sessions, JSON answers, and SSE answer deltas. See [Knowledge Skill integration](../../../EXTERNAL_API.md#knowledge-skill-integration).
+
+Opening an original resolves the citation against successful knowledge tool results in the requesting visitor's Session. Ontology checks the active release, embedding website, and indexed document mapping before returning the file.
 
 The assistant embedded in Ontology displays the signed-in account's Workspace folders and conversations for the selected Project. Opening Harness directly with the same account shows account-level history created without a Project.
 
@@ -61,7 +63,7 @@ The external Runtime API validates the Go Runtime Access Token and `X-Project-Id
 
 The Go file assistant calls `POST /api/internal/file-assistant/answer` with `Authorization: Bearer <FILE_ASSISTANT_SERVICE_TOKEN>` and JSON `{"question":"…","sources":[{"id":"S1","fileName":"…","text":"…"}]}`. Set the same private service token on both servers. Go authorizes file access and sends up to eight excerpts within a 512 KiB request. The response contains `answer` and unique `sourceIds` from this request. An empty list signals insufficient evidence. A missing service token returns 503, an incorrect token returns 401, and a model failure or invalid citation returns 502.
 
-For published Skill API chat, Go sends `inlineCitations: true` with public source IDs such as `R-0123456789`. The answer places `[R-0123456789]` after the supported sentence or paragraph. The markers match the final `sourceIds` in JSON and NDJSON.
+The native conversation renders inline citations from its verified knowledge tool results. For published Skill API calls Go sends `inlineCitations: true` with source IDs such as `R-0123456789`. JSON and NDJSON use the same prompt and citation rules.
 
 For a nonempty batch of excerpts, send `task: "qa"` to generate `questions` or `task: "extract"` to extract `entities` and `relations`. These requests contain `task` and `sources`. Every returned row carries `sourceIds` from the supplied batch. Relation endpoints are named entities in the same response.
 

@@ -8,11 +8,11 @@ import { ConversationNodeAssembler, type ConversationTimelineSnapshot } from '@d
 import { SessionSeq, type SessionEvent } from '@deepseek-ai/dsh-session/types'
 import { afterEach, expect, it, vi } from 'vitest'
 import { KnowledgeResults } from '../src/client/KnowledgeSources.tsx'
-import { knowledgeRequest } from '../src/client/knowledge-api.ts'
+import { knowledgeRequest, visitSourceRequest } from '../src/client/knowledge-api.ts'
 import { createKnowledgeProse, knowledgeTurn } from '../src/client/knowledge-turn.tsx'
 import { zh, type OntologyLoginKey } from '../src/client/locales.ts'
 
-vi.mock('../src/client/knowledge-api.ts', () => ({ knowledgeRequest: vi.fn() }))
+vi.mock('../src/client/knowledge-api.ts', () => ({ knowledgeRequest: vi.fn(), visitSourceRequest: vi.fn() }))
 
 afterEach(() => {
   cleanup()
@@ -138,6 +138,38 @@ it('renders a verified document link as a fragment and opens its authenticated o
   const dialog = screen.getByRole('dialog', { name: first.fileName })
   expect((await within(dialog).findByTitle(first.fileName)).getAttribute('src')).toBe('blob:http://localhost/document-link#page=4')
   expect(knowledgeRequest).toHaveBeenCalledWith('files/project-training/file-1/preview', expect.any(AbortSignal))
+})
+
+it('opens a published Skill’s file name and encoded project path through its recorded citation', async () => {
+  const path = '/移民规范/' + first.fileName
+  const source = { ...first, 'ontology-file-path': path }
+  const secondChunk = { ...source, citationId: 'R-0123456789', chunkId: 'second-chunk' }
+  const text = `| 文档 |\n| --- |\n| [${source.fileName}](<${source.fileName}>) |\n| [项目原文](.${encodeURI(path)}) |`
+  vi.stubGlobal('URL', class extends URL {
+    static override createObjectURL = () => 'blob:http://localhost/skill-original'
+    static override revokeObjectURL = () => {}
+  })
+  vi.mocked(visitSourceRequest).mockResolvedValue(new Response('%PDF-1.4', { headers: { 'content-type': 'application/pdf' } }))
+  render(<MarkdownText text={text} labels={labels}
+    renderProse={createKnowledgeProse([text], [source, secondChunk], t, undefined, undefined, 'session-skill')} />)
+  expect(screen.getByRole('button', { name: '项目原文' })).toBeDefined()
+  fireEvent.click(screen.getByRole('button', { name: source.fileName }))
+  const dialog = screen.getByRole('dialog', { name: source.fileName })
+  expect((await within(dialog).findByTitle(source.fileName)).getAttribute('src')).toBe('blob:http://localhost/skill-original#page=4')
+  expect(visitSourceRequest).toHaveBeenCalledWith('session-skill', source.citationId, expect.any(AbortSignal))
+  expect(knowledgeRequest).not.toHaveBeenCalled()
+})
+
+it('requires an exact path for different retrieved files with the same name', () => {
+  const path = '/培训/' + first.fileName
+  const source = { ...first, 'ontology-file-path': path }
+  const sameName = { ...second, fileName: first.fileName, 'ontology-file-path': '/法规/' + first.fileName }
+  const text = `[仅有名称](<${first.fileName}>) [培训原文](<${path}>) [外部网站](https://example.com/${encodeURI(first.fileName)})`
+  render(<MarkdownText text={text} labels={labels}
+    renderProse={createKnowledgeProse([text], [source, sameName], t, undefined, undefined, 'session-skill')} />)
+  expect(screen.queryByRole('button', { name: '仅有名称' })).toBeNull()
+  expect(screen.getByRole('button', { name: '培训原文' })).toBeDefined()
+  expect(screen.getByRole('link', { name: '外部网站' })).toBeDefined()
 })
 
 

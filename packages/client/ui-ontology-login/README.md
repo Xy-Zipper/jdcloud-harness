@@ -41,6 +41,10 @@ The administrative Skills page follows the selected project in the Ontology work
 
 In the full assistant, a reply can cite results from the current or an earlier loaded turn in the same conversation. Inline markers such as `[R-0123456789]` and `[citationId:R-0123456789]` render as fragment buttons when their ID matches a recorded source. A verified document link or a quoted title with a matching document ID opens the authorized original preview. A source gets a fragment tag when the reply has no matching inline citation. Clicking a fragment opens its retrieval result in the right sidebar. The sidebar starts closed when a conversation opens or refreshes.
 
+The publication panel requires an SK Key to open the native Harness application in an iframe or a full-page tab. A key restores its own conversations, and guests can upload attachments. The published Skill supplies the role and knowledge scope, and the server selects the model. An empty embedding website list allows every website to use a valid key. Entries match exact parent domains or IP addresses, optionally with a port.
+
+A visitor can open a cited original from the retrieval panel or an inline document link in their conversation. The link can use a file name that uniquely matches the recorded results or the exact Ontology project path.
+
 The original preview opens directly at the citation's recorded PDF page or the page stored on the referenced RAGFlow document. For older slices, the client uses the slice's position to guide a text search in the original. Local Chinese OCR checks rendered candidate pages when the PDF text layer cannot supply a match. Confirmed matches appear in the result card and preview and are reused for the same passage when reopened in the current browser tab. The button in the preview footer opens the full PDF at the citation page in a new tab.
 
 -----

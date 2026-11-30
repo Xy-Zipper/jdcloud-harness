@@ -8,6 +8,12 @@
     "src"
   ],
   "references": [
+    { "path": "../../api/gateway/tsconfig.host.json" },
+    { "path": "../../api/remote-access/tsconfig.host.json" },
+    { "path": "../../api/workspace-controller/tsconfig.host.json" },
+    { "path": "../../client/file-upload/tsconfig.host.json" },
+    { "path": "../../ontology/tool-ontology" },
+    { "path": "../../session-query/session-query" },
     { "path": "../../../vendor/cordis" },
     { "path": "../../api/ontology-auth-controller" },
     { "path": "../../core/agent-default-model" },

@@ -17,7 +17,8 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import type { ChangeEvent, KeyboardEvent, MouseEvent } from 'react'
 import clsx from 'clsx'
 import {
-  focusWithoutRing, IconPlusOutlineMedium, IconTriangleRightFillRegular, IconWarningOutlineRegular, isMobileDevice, Toast, Tooltip,
+  ComposerAction, ComposerCard, focusWithoutRing, IconPlusOutlineMedium, IconTriangleRightFillRegular,
+  IconWarningOutlineRegular, isMobileDevice, Toast, Tooltip,
 } from '@deepseek-ai/dsh-client-ui-primitives'
 // Type-only: the `plan` projection key merge (the TodoDock posture — the
 // composer reads a host-computed value; the domain owns the key).
@@ -63,6 +64,7 @@ export const InputBar = memo(function InputBar({
   const promptDenied = useAccess('session/prompt') === false
   const cancelDenied = useAccess('session/cancel') === false
   const uploadDenied = useAccess('fileUploads/upload') === false
+  const commandsDenied = useAccess('commands/list') === false
   const stopAction = cancelDenied ? undefined : stop
   void useLexicon // hook seat stays bound by the inject compartment; text-ref decoration rides the shell's editor transforms
   const commandMenuOpen = useMenuLauncher(source => source === 'command')
@@ -275,6 +277,8 @@ export const InputBar = memo(function InputBar({
   }, [uploadDenied, locked, machineBusy, subagent, continuable, addFiles, attachments, imageLimits, showToast, t])
 
   const canAcceptDrop = !uploadDenied && (subagent === null || continuable) && !locked && !machineBusy && addFiles !== undefined
+  const canPickFiles = canAcceptDrop && subagent === null
+  const plusLabel = t(commandsDenied ? 'input.file' : 'input.commands')
 
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const onPickFiles = (e: ChangeEvent<HTMLInputElement>): void => {
@@ -344,6 +348,11 @@ export const InputBar = memo(function InputBar({
   }
 
   const onToggleCommandMenu = (): void => {
+    // Restricted Skills can attach files even when the remote command catalog is unavailable.
+    if (commandsDenied) {
+      fileInputRef.current?.click()
+      return
+    }
     if (keyboard === undefined) return
     // The menu is a combobox over the editor, so the keyboard has to be there
     // before the launcher opens it: activating the button from the keyboard
@@ -455,11 +464,9 @@ export const InputBar = memo(function InputBar({
           their pointer events), so the WHOLE capsule is the pick target.
           pointerdown stops here so the Menu's outside-close cannot race the
           click's reopen (close-then-open flickers the chip's open echo). */}
-      <div
+      <ComposerCard
         ref={cardRef}
-        tabIndex={-1}
-        className={clsx(css.card, workspaceTrigger && css.cardWorkspaceTrigger)}
-        data-composer-card
+        className={workspaceTrigger ? css.cardWorkspaceTrigger : undefined}
         onClick={workspaceTrigger ? onRequestWorkspace : undefined}
         onPointerDown={workspaceTrigger ? (e) => { e.stopPropagation() } : undefined}
         onMouseDown={onCardMouseDown}
@@ -503,14 +510,14 @@ export const InputBar = memo(function InputBar({
         />
         <div ref={rowRef} className={css.row}>
           <div className={css.tools} hidden={activity}>
-            <Tooltip label={t('input.commands')} side="top" delayMs={500} portal>
+            <Tooltip label={plusLabel} side="top" delayMs={500} portal>
               <button
                 type="button"
                 className={css.add}
-                aria-label={t('input.commands')}
-                aria-haspopup="listbox"
-                aria-expanded={commandMenuOpen}
-                disabled={locked || toggleCommandMenu === undefined}
+                aria-label={plusLabel}
+                aria-haspopup={commandsDenied ? undefined : 'listbox'}
+                aria-expanded={commandsDenied ? undefined : commandMenuOpen}
+                disabled={commandsDenied ? !canPickFiles : locked || toggleCommandMenu === undefined}
                 onMouseDown={keepFocus}
                 onClick={onToggleCommandMenu}
               >
@@ -521,7 +528,7 @@ export const InputBar = memo(function InputBar({
               ref={fileInputRef}
               type="file"
               multiple
-              disabled={!canAcceptDrop || subagent !== null}
+              disabled={!canPickFiles}
               hidden
               onChange={onPickFiles}
             />
@@ -545,9 +552,7 @@ export const InputBar = memo(function InputBar({
             </div>}
             {interruptible && !cancelDenied && (
               <Tooltip label={t('input.stop')} shortcutKeys={stopKeys} side="top" delayMs={500} disabled={stopAction === undefined} portal>
-                <button
-                  type="button"
-                  className={css.primary}
+                <ComposerAction
                   aria-label={t('input.stop')}
                   disabled={stopAction === undefined}
                   onMouseDown={keepFocus}
@@ -556,17 +561,14 @@ export const InputBar = memo(function InputBar({
                   <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden>
                     <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
                   </svg>
-                </button>
+                </ComposerAction>
               </Tooltip>
             )}
             {(primaryStops ? cancelDenied : promptDenied) ? null : (
               <Tooltip label={primaryStops ? t('input.stop') : primaryLabel} shortcutKeys={primaryStops ? stopKeys : undefined} side="top" delayMs={500} disabled={primaryDisabled} portal>
-                <button
-                  type="button"
-                  className={css.primary}
+                <ComposerAction
                   aria-label={primaryLabel}
-                  aria-busy={sending}
-                  data-sending={sending ? '' : undefined}
+                  sending={sending}
                   disabled={primaryDisabled}
                   onMouseDown={keepFocus}
                   onClick={onPrimary}
@@ -575,24 +577,15 @@ export const InputBar = memo(function InputBar({
                     <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden>
                       <rect x="3" y="3" width="10" height="10" rx="3" fill="currentColor" />
                     </svg>
-                  ) : sending ? (
-                    <svg className={css.sendingSpinner} viewBox="0 0 16 16" width="16" height="16" aria-hidden>
-                      <circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" strokeOpacity="0.35" strokeWidth="2" />
-                      <path d="M8 2a6 6 0 0 1 6 6" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
-                    </svg>
-                  ) : primaryRetries ? (
+                  ) : !sending && primaryRetries ? (
                     <IconTriangleRightFillRegular size={16} className={css.continueIcon} />
-                  ) : (
-                    <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden>
-                      <path d="M8.3125 0.980183C8.66767 1.0531 8.97902 1.20418 9.2627 1.43233C9.48724 1.61297 9.73029 1.85793 9.97949 2.10714L14.707 6.83468L13.293 8.24874L9 3.95577V15.0417H7V3.95577L2.70703 8.24874L1.29297 6.83468L6.02051 2.10714C6.26971 1.85793 6.51277 1.61297 6.7373 1.43233C6.97662 1.23986 7.28445 1.04402 7.6875 0.980183C7.8973 0.947006 8.1031 0.95516 8.3125 0.980183Z" fill="currentColor" />
-                    </svg>
-                  )}
-                </button>
+                  ) : undefined}
+                </ComposerAction>
               </Tooltip>
             )}
           </div>
         </div>
-      </div>
+      </ComposerCard>
       <div className={css.dock} data-composer-dock>
         {variant === 'composer' && input !== undefined && sessionId !== undefined
           ? renderSlot('conversation.composer.dock', {})

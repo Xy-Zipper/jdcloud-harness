@@ -80,6 +80,8 @@ The controller keeps no process-global user. `BrowserSessionService` supplies on
 | [`src/index.ts`](src/index.ts) | Browser-scoped records, refresh, logout, stable owner keys, private Workspace roots, and admission. |
 | [`src/types.ts`](src/types.ts) | Browser-safe Remote request, status, and error vocabulary. |
 
+`fetchEmbedSource()` sends the verified file and document identifiers, release, and embedding origin to Ontology over the private service connection. It returns the original response as a stream.
+
 </details>
 
 -----

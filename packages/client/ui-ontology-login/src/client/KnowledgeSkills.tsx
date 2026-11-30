@@ -1,10 +1,11 @@
 // Published conversations render the one released Skill selected by the entry link.
 import { useEffect, useRef, useState, type FormEvent } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
+import { Button, MarkdownText } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { PdfExcerptLocator } from '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import { askKnowledge, knowledgeRequest, type KnowledgeReply } from './knowledge-api.ts'
 import { KnowledgeSources } from './KnowledgeSources.tsx'
+import { createKnowledgeProse } from './knowledge-turn.tsx'
 import css from './Knowledge.module.css'
 
 interface PublishedProps extends PropsLocale<'ontology.login'> {
@@ -27,6 +28,7 @@ export function PublishedKnowledgeSkill({ id, logout, locatePage, t }: Published
   const [signingOut, setSigningOut] = useState(false)
   const request = useRef<AbortController>()
   const replies = useRef<HTMLElement>(null)
+  const labels = { code: { copyLabel: t('knowledgeCopyValue'), copiedLabel: t('knowledgeCopied') }, footnotes: t('knowledgeFootnotes') }
   useEffect(() => {
     const controller = new AbortController()
     request.current = controller
@@ -53,7 +55,7 @@ export function PublishedKnowledgeSkill({ id, logout, locatePage, t }: Published
     setBusy(true)
     setFailure(undefined)
     try {
-      const result = await askKnowledge(id, text, controller.signal)
+      const result = await askKnowledge(id, text, controller.signal, history)
       if (controller.signal.aborted) return
       setHistory(current => [...current, { ...result, question: text }])
       setQuestion('')
@@ -78,11 +80,17 @@ export function PublishedKnowledgeSkill({ id, logout, locatePage, t }: Published
       </header>
       {title === undefined && failed === undefined && <p role="status">{t('knowledgeLoading')}</p>}
       <section className={css.replies} ref={replies} aria-live="polite">
-        {history.map((reply, index) => <article key={index} className={css.reply}>
-          <p className={css.question}>{reply.question}</p>
-          <p className={css.answer}>{reply.answer}</p>
-          <KnowledgeSources sources={reply.sources} answerText={reply.answer} locatePage={locatePage} t={t} />
-        </article>)}
+        {history.map((reply, index) => {
+          const renderProse = createKnowledgeProse([reply.answer], reply.sources, t, undefined, locatePage)
+          return <article key={index} className={css.reply}>
+            <p className={css.question}>{reply.question}</p>
+            <div className={css.answer}>
+              <MarkdownText text={reply.answer} labels={labels} renderProse={renderProse} omitHtml />
+            </div>
+            {renderProse === undefined && <KnowledgeSources
+              sources={reply.sources} answerText={reply.answer} locatePage={locatePage} t={t} />}
+          </article>
+        })}
       </section>
       {failed !== undefined && <p className={css.error} role="alert">{failed || t('knowledgeError')}</p>}
       {title !== undefined && <form className={css.ask} onSubmit={(event) => { void submit(event) }}>

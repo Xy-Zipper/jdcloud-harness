@@ -112,7 +112,9 @@ class ControlQueue {
 
   async push(frame: SessionControlFrame): Promise<void> {
     if (this.done) return
-    if (this.owner === undefined || this.scopeKey === undefined) {
+    // A connection opened before Ontology admission has no Session grants until its next baseline.
+    if (this.owner !== undefined && this.scopeKey === undefined) return
+    if (this.owner === undefined) {
       this.buffer.pushBack(frame)
       const wake = this.wake
       this.wake = undefined

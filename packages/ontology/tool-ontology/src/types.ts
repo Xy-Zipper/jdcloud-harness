@@ -45,6 +45,15 @@ export interface OntologyObjectSummary {
   readonly primaryKey: OntologyPropertySummary
 }
 
+/** Enabled rule published for the current Project. */
+export interface OntologyRuleSummary {
+  readonly id: string
+  readonly label: string
+  readonly sourceTypeId: OntologyObjectTypeId
+  readonly targetTypeId: OntologyObjectTypeId
+  readonly condition?: { readonly propertyId: OntologyPropertyId; readonly equals: string }
+}
+
 /** Published Action summary after Runtime authorization filtering. */
 export interface OntologyActionSummary {
   readonly id: OntologyActionTypeId
@@ -77,6 +86,17 @@ export interface OntologyObjectRecord {
   readonly objectTypeId: OntologyObjectTypeId
   readonly primaryKey: JsonValue
   readonly properties: Readonly<Record<string, JsonValue>>
+  /** Additional membership conclusions together with the rule behind each inference. */
+  readonly inferredTypes?: readonly OntologyInferredType[]
+}
+
+/** One Runtime inference and the source type and rule establishing it. */
+export interface OntologyInferredType {
+  readonly id: OntologyObjectTypeId
+  readonly label: string
+  readonly sourceTypeId?: OntologyObjectTypeId
+  readonly ruleId?: string
+  readonly ruleLabel?: string
 }
 
 /** Preview returned by Action preparation. */

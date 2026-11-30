@@ -44,10 +44,16 @@ async function fixture(options: FixtureOptions = {}) {
       return { projects: [{ id: 'project-sales', name: '销售', description: '销售本体', releaseVersion: 'release-1' }] }
     }
     if (request.path === '/api/runtime/projects/project-sales/objects') {
-      return { objects: [{
-        id: 'object-order', label: '订单', description: '销售订单',
-        primaryKey: { id: 'property-order-id', label: '订单 ID', type: 'string', sourceField: '_id' },
-      }] }
+      return {
+        objects: [{
+          id: 'object-order', label: '订单', description: '销售订单',
+          primaryKey: { id: 'property-order-id', label: '订单 ID', type: 'string', sourceField: '_id' },
+        }],
+        rules: [{
+          id: 'rule_order_document', label: '订单是业务单据', sourceTypeId: 'object-order', targetTypeId: 'object-document',
+          condition: { propertyId: 'property-order-id', equals: 'order-1' }, enabled: true,
+        }],
+      }
     }
     if (request.path === '/api/runtime/projects/project-sales/objects/object-order') {
       return {
@@ -85,7 +91,13 @@ async function fixture(options: FixtureOptions = {}) {
     }
     if (request.path.endsWith('/query')) {
       return {
-        records: [{ objectTypeId: 'object-order', primaryKey: 'order-1', properties: { 'property-order-id': 'order-1' } }],
+        records: [{
+          objectTypeId: 'object-order', primaryKey: 'order-1', properties: { 'property-order-id': 'order-1' },
+          inferredTypes: [{
+            id: 'object-document', label: '业务单据', sourceTypeId: 'object-order',
+            ruleId: 'rule_order_document', ruleLabel: '订单是业务单据',
+          }],
+        }],
         page: 1, pageSize: 20, total: 1,
       }
     }
@@ -282,6 +294,10 @@ describe('Ontology tools', () => {
     })
     expect(value(await execute('ontology_list_objects', { project_id: 'project-sales' }))).toMatchObject({
       objects: [{ id: 'object-order', primaryKey: { id: 'property-order-id' } }],
+      rules: [{
+        id: 'rule_order_document', sourceTypeId: 'object-order', targetTypeId: 'object-document',
+        condition: { propertyId: 'property-order-id', equals: 'order-1' },
+      }],
     })
     expect(value(await execute('ontology_describe_object', {
       project_id: 'project-sales', object_type_id: 'object-order',
@@ -291,7 +307,13 @@ describe('Ontology tools', () => {
     expect(value(await execute('ontology_query_objects', {
       project_id: 'project-sales', object_type_id: 'object-order',
       filters: [{ property_id: 'property-order-id', value: 'order-1' }],
-    }))).toMatchObject({ records: [{ primaryKey: 'order-1' }], total: 1 })
+    }))).toMatchObject({
+      records: [{
+        primaryKey: 'order-1',
+        inferredTypes: [{ id: 'object-document', label: '业务单据', ruleId: 'rule_order_document', ruleLabel: '订单是业务单据' }],
+      }],
+      total: 1,
+    })
     expect(value(await execute('ontology_get_object', {
       project_id: 'project-sales', object_type_id: 'object-order', primary_key: 'order-1',
     }))).toMatchObject({ record: { primaryKey: 'order-1' } })
@@ -519,25 +541,34 @@ describe('Ontology tools', () => {
     })).error.info?.code).toBe('ONTOLOGY_RUNTIME_INVALID_RESPONSE')
   })
 
-  it('discovers physical resources and fields without returning unrequested credentials', async () => {
+  it('exposes table and column descriptions with their physical names', async () => {
     const { execute, requestAuthenticated } = await fixture()
+    const table = { ref: 'dbo.Meeting_Attend', label: 'Meeting_Attend', kind: 'table', description: '会议考勤表' }
+    const unnamed = { ref: 'dbo.Other', label: 'Other', kind: 'table' }
+    const field = { name: 'onsite_status', label: 'onsite_status', type: 'boolean', description: '是否在现场，1 在现场，0 不在现场', required: false }
+    const id = { name: 'id', label: 'id', type: 'string', required: true }
     requestAuthenticated.mockResolvedValueOnce({
-      dataSourceId: 'source-1', resources: [{ ref: 'form123', label: '产品表', kind: 'collection' }],
+      dataSourceId: 'source-1', resources: [table, unnamed],
       token: 'private-token',
     })
-    expect(value(await execute('ontology_inspect_data_source', {
+    const resources = await execute('ontology_inspect_data_source', {
       project_id: 'project-sales', data_source_id: 'source-1',
-    }))).toEqual({ dataSourceId: 'source-1', resources: [{ ref: 'form123', label: '产品表', kind: 'collection' }] })
-    requestAuthenticated.mockResolvedValueOnce({
-      dataSourceId: 'source-1', resource: { ref: 'form123', label: '产品表', kind: 'collection' },
-      fields: [{ name: '_id', label: '主键', type: 'string', required: true }],
     })
-    expect(value(await execute('ontology_inspect_data_source', {
-      project_id: 'project-sales', data_source_id: 'source-1', resource_ref: 'form123',
-    }))).toMatchObject({ fields: [{ name: '_id' }] })
+    const catalog = { dataSourceId: 'source-1', resources: [table, unnamed] }
+    expect(value(resources)).toEqual(catalog)
+    requestAuthenticated.mockResolvedValueOnce({
+      dataSourceId: 'source-1', resource: { ...table, connectionRef: 'private-reference' },
+      fields: [{ ...field, secret: 'private-value' }, id],
+    })
+    const inspection = await execute('ontology_inspect_data_source', {
+      project_id: 'project-sales', data_source_id: 'source-1', resource_ref: table.ref,
+    })
+    const expected = { dataSourceId: 'source-1', resource: table, fields: [field, id] }
+    expect(value(inspection)).toEqual(expected)
+    expect(inspection.content).toEqual([{ type: 'text', text: JSON.stringify(expected) }])
     expect(requestAuthenticated).toHaveBeenLastCalledWith({
       method: 'POST', path: '/api/runtime/projects/project-sales/data-sources/inspect',
-      body: { dataSourceId: 'source-1', resourceRef: 'form123' },
+      body: { dataSourceId: 'source-1', resourceRef: table.ref },
     }, expect.any(AbortSignal))
   })
 

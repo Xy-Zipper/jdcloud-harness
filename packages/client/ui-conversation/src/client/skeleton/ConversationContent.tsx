@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import clsx from 'clsx'
+import { ConversationComposerSeat, ConversationScroll } from '@deepseek-ai/dsh-client-ui-primitives'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
 import { workspaceDisplayTitle } from '@deepseek-ai/dsh-api-workspace-controller/default-workspace'
 import type { ConversationContentProps, ConversationViewsProps, InputZone } from '../contract/slots.ts'
@@ -182,9 +183,9 @@ export function ConversationContent(props: ConversationContentProps) {
   // on the fallback alone would leave a business-owned takeover at the content
   // end off-screen when the user is not pinned to the floor.
   const composerSeat = (
-    <div ref={seatResizeRef} className={css.composerSeat} data-composer-seat="" data-conversation-region="composer">
+    <ConversationComposerSeat ref={seatResizeRef} className={css.composerSeat}>
       {composer}
-    </div>
+    </ConversationComposerSeat>
   )
 
   return (
@@ -199,10 +200,10 @@ export function ConversationContent(props: ConversationContentProps) {
       {/* The frame wraps the scroll body in every phase, so leaving the home keeps the composer mounted. */}
       {renderSlot('conversation.hero.frame', { hero: hero && props.variant !== 'embedded' }, {
         children: (
-          <div className={css.scrollBody} data-conversation-scroll="">
+          <ConversationScroll className={css.scrollBody}>
             {sessionId === undefined ? null : <Views />}
             {composerSeat}
-          </div>
+          </ConversationScroll>
         ),
       })}
       <WidthControls container={body} phase={phase} />

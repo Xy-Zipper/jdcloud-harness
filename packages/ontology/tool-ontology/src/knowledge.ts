@@ -9,7 +9,10 @@ import { defineTool, ToolArgsError } from '@deepseek-ai/dsh-tools'
  * Register read-only knowledge retrieval and its citation policy.
  * @param ctx - Tool registry and server-side Ontology authentication.
  */
-export function installKnowledgeTool(ctx: Context): void {
+export function installKnowledgeTool(
+  ctx: Context,
+  search = (question: string, signal: AbortSignal) => ctx.ontologyAuthController.searchKnowledge(question, signal),
+): void {
   ctx.effect(() => ctx.systemPrompt.section({
     name: 'tool:ontology-knowledge',
     order: ctx.systemPrompt.getSectionOrder('TOOL_SESSION_QUERY') + 21,
@@ -39,7 +42,7 @@ export function installKnowledgeTool(ctx: Context): void {
       if (question === '' || Array.from(question).length > 2000) throw new ToolArgsError(['检索问题需为 1–2000 字'])
       let value: unknown
       try {
-        value = await ctx.ontologyAuthController.searchKnowledge(question, exec.signal)
+        value = await search(question, exec.signal)
       } catch (error) {
         exec.signal.throwIfAborted()
         throw new HarnessError(error instanceof Error ? error.message : '文件检索失败', 'ONTOLOGY_KNOWLEDGE_REQUEST_FAILED', { cause: error })

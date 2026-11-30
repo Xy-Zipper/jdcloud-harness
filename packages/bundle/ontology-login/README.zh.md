@@ -51,7 +51,9 @@ ONTOLOGY_REQUEST_TIMEOUT_MS=15000
 
 侧栏顶部使用 Ontology 账号控件，底部显示「更多」。「更多」可打开面板设置，Ontology 管理员还可以进入独立的 Skill 页面。该组合包停用官方账号界面及其通知。
 
-Agent 对话检索项目文档，并在回答中显示可点击的引用。已发布的角色和知识库范围用于全屏 iframe、悬浮聊天组件和服务端 Skill API。API 会话历史按密钥隔离，对话接口默认返回 JSON，也可以按需接收 SSE 正文增量。参见[知识 Skill 集成](../../../EXTERNAL_API.md#knowledge-skill-integration)。
+已发布 Skill 的 iframe 加载 Harness 原生应用，提供原生输入框、附件和段落引用。打开 iframe 需要有效的 SK Key，并恢复该 Key 保存的原生会话。每个 Key 有独立的工作区。服务端在使用会话时校验嵌入网站和 Key。Agent 采用已发布的角色和知识库范围。服务端 API 支持按密钥隔离会话、JSON 答复及 SSE 正文增量。参见[知识 Skill 集成](../../../EXTERNAL_API.md#knowledge-skill-integration)。
+
+打开原文时，Harness 在该访客会话的成功检索结果中解析引用。Ontology 校验当前发布版本、嵌入网站和入库文档映射后返回文件。
 
 Ontology 内嵌助手显示当前账号在所选 Project 下的工作区文件夹和对话。用同一账号独立打开 Harness，可查看未绑定 Project 的账号历史。
 
@@ -61,7 +63,7 @@ Ontology 内嵌助手显示当前账号在所选 Project 下的工作区文件�
 
 Go 文件助手调用 `POST /api/internal/file-assistant/answer`，携带 `Authorization: Bearer <FILE_ASSISTANT_SERVICE_TOKEN>` 和 JSON 请求体 `{"question":"…","sources":[{"id":"S1","fileName":"…","text":"…"}]}`。两个服务端设置相同的私有令牌。Go 负责文件访问授权，在 512 KiB 以内发送至多八个片段。响应包含 `answer` 和来自本次请求的唯一 `sourceIds`。空数组表示资料不足。未配置服务令牌时返回 503，令牌错误时返回 401，模型失败或引用无效时返回 502。
 
-已发布 Skill 的 API 对话由 Go 发送 `inlineCitations: true`，片段 ID 使用 `R-0123456789` 形式的公开 ID。正文在有依据的句段后标注 `[R-0123456789]`。JSON 和 NDJSON 响应中的标记均与最终的 `sourceIds` 对应。
+原生会话使用知识检索工具核实的来源渲染段落引用。已发布 Skill 的 API 对话由 Go 发送 `inlineCitations: true` 和 `R-0123456789` 形式的片段 ID。JSON 和 NDJSON 使用相同的生成指令与引用规则。
 
 传入非空片段组时，使用 `task: "qa"` 生成 `questions`，或使用 `task: "extract"` 抽取 `entities` 和 `relations`。请求包含 `task` 和 `sources`。每条结果携带当前批次的 `sourceIds`，关系两端引用同一响应中的实体名称。
 

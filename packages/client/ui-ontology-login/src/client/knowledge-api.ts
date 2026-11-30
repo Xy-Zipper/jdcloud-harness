@@ -22,7 +22,10 @@ export interface KnowledgeSkill {
 
 /** The external entry settings returned to an authorized administrator. */
 export interface SkillDelivery {
+  readonly embedEnabled?: boolean
+  readonly allowedSites?: readonly string[]
   readonly embedToken?: string
+  readonly embedKeys?: readonly (SkillAPIKey & { readonly value?: string })[]
   readonly apiKeys?: readonly SkillAPIKey[]
 }
 
@@ -34,7 +37,8 @@ export interface SkillAPIKey {
 }
 
 /** A change to one of the published Skill's independent credentials. */
-export type SkillDeliveryAction = 'enable-embed' | 'disable-embed' | 'issue-key' | 'revoke-key'
+export type SkillDeliveryAction = 'enable-embed' | 'disable-embed' | 'set-embed-sites' | 'issue-key' | 'revoke-key'
+  | 'issue-embed-key'
 
 /** Updated delivery settings and the one-time value of any newly issued server key. */
 export interface SkillDeliveryUpdate {
@@ -73,10 +77,20 @@ export async function knowledgeRequest(path: string, signal: AbortSignal, body?:
   return response
 }
 
+/** Open a cited original through the current visitor transport using only the Session and citation IDs. */
+export async function visitSourceRequest(sessionId: string, citationId: string, signal: AbortSignal): Promise<Response> {
+  const response = await fetch(new URL('api/ontology-skill/v1/visit/source', document.baseURI), {
+    method: 'POST', signal, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId, citationId }),
+  })
+  if (!response.ok) throw new Error(`Skill original unavailable (${response.status})`)
+  return response
+}
+
 /** Published answer with the exact sources selected by the model. */
 export interface KnowledgeReply {
   readonly answer: string
   readonly sources: readonly OntologyKnowledgeSource[]
+  readonly version: number
 }
 
 /**
@@ -84,13 +98,25 @@ export interface KnowledgeReply {
  * @param id - Published Skill selected by the current page.
  * @param question - User question.
  * @param signal - View lifetime.
+ * @param history - Completed turns in the current preview.
  * @returns Plain answer and validated sources.
  */
-export async function askKnowledge(id: string, question: string, signal: AbortSignal): Promise<KnowledgeReply> {
-  const value: unknown = await (await knowledgeRequest(`skills/${id}/ask`, signal, { question })).json()
+export async function askKnowledge(
+  id: string, question: string, signal: AbortSignal,
+  history: readonly (KnowledgeReply & { question: string })[],
+): Promise<KnowledgeReply> {
+  const recent = history.slice(-4).map(turn => ({
+    question: Array.from(turn.question).slice(0, 600).join(''),
+    answer: Array.from(turn.answer).slice(0, 600).join(''),
+    version: turn.version,
+  }))
+  const value: unknown = await (await knowledgeRequest(`skills/${id}/ask`, signal, {
+    question, ...(recent.length === 0 ? {} : { history: recent }),
+  })).json()
   if (typeof value !== 'object' || value === null) throw new Error()
   const answer: unknown = Reflect.get(value, 'answer')
   const sources = readOntologyKnowledgeSources(Reflect.get(value, 'sources'))
-  if (typeof answer !== 'string' || sources === undefined) throw new Error()
-  return { answer, sources }
+  const version: unknown = Reflect.get(value, 'version')
+  if (typeof answer !== 'string' || sources === undefined || typeof version !== 'number' || !Number.isSafeInteger(version)) throw new Error()
+  return { answer, sources, version }
 }

@@ -29,6 +29,7 @@ import { installModelingSkill } from './modeling-skill.ts'
 import { installKnowledgeTool } from './knowledge.ts'
 
 export type * from './types.ts'
+export { installKnowledgeTool } from './knowledge.ts'
 
 /** Cordis plugin name used by Loader diagnostics. */
 export const name = 'tool-ontology'
@@ -109,7 +110,7 @@ export function apply(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'ontology_list_objects',
-    description: 'List published Object Types in one authorized Ontology Project.',
+    description: 'List published Object Types and enabled inference rules in one authorized Ontology Project.',
     parameters: { project_id: PROJECT_ID },
     output: JSON_OUTPUT,
     async execute(args, exec) {
@@ -159,7 +160,7 @@ export function apply(ctx: Context): void {
 
   ctx.tools.register(defineTool({
     name: 'ontology_query_objects',
-    description: 'Query one published Object Type with bounded pagination and Property-id equality filters.',
+    description: 'Query one published Object Type with bounded pagination and Property-id equality filters. Use the rules from ontology_list_objects to find source types for inferred membership. Record inferredTypes identify which rules matched.',
     parameters: {
       project_id: PROJECT_ID,
       object_type_id: OBJECT_TYPE_ID,

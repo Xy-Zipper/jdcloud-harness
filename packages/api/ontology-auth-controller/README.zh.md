@@ -80,6 +80,8 @@ Controller 不保存进程全局用户。`BrowserSessionService` 提供请求本
 | [`src/index.ts`](src/index.ts) | 按浏览器隔离的 record、刷新、注销、稳定归属键、私有 Workspace 根目录与准入。 |
 | [`src/types.ts`](src/types.ts) | 浏览器安全的 Remote 请求、状态与错误类型。 |
 
+`fetchEmbedSource()` 通过服务之间的连接向 Ontology 发送已核验的文件与文档标识、发布版本和嵌入网站来源，并返回原文响应流。
+
 </details>
 
 -----

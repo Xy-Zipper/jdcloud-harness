@@ -78,22 +78,30 @@ export function readDraftResult(value: unknown, projectId: string, added = false
  * @param value - Runtime resource or field inspection response.
  * @param sourceId - Exact source addressed by the tool.
  * @param resourceRef - Optional exact resource addressed by field inspection.
- * @returns Only normalized resources or fields, without connection settings.
+ * @returns Normalized resources or fields with optional source descriptions, without connection settings.
  */
 export function readDataSourceInspection(value: unknown, sourceId: string, resourceRef?: string): JsonRecord {
   const response = record(value, 'data source inspection')
   if (text(response, 'dataSourceId') !== sourceId) invalid('data source id')
   if (resourceRef === undefined || resourceRef === '') {
-    return { dataSourceId: sourceId, resources: list(response, 'resources', item => strings(item, ['ref', 'label', 'kind'])) }
+    return { dataSourceId: sourceId, resources: list(response, 'resources', item => describedMetadata(item, ['ref', 'label', 'kind'])) }
   }
   const resource = record(response['resource'], 'resource')
   if (text(resource, 'ref') !== resourceRef) invalid('resource reference')
   return {
     dataSourceId: sourceId,
-    resource: strings(resource, ['ref', 'label', 'kind']),
+    resource: describedMetadata(resource, ['ref', 'label', 'kind']),
     fields: list(response, 'fields', field => ({
-      ...strings(field, ['name', 'label', 'type']), required: flag(field, 'required'),
+      ...describedMetadata(field, ['name', 'label', 'type']), required: flag(field, 'required'),
     })),
+  }
+}
+
+/** Only the requested metadata keys and the optional source description reach the model. */
+function describedMetadata(value: Record<string, unknown>, keys: readonly string[]): JsonRecord {
+  return {
+    ...strings(value, keys),
+    ...value['description'] === undefined ? {} : { description: text(value, 'description') },
   }
 }
 

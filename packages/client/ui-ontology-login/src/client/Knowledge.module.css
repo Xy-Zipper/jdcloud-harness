@@ -31,6 +31,7 @@
 }
 
 .scroll { min-height: 0; overflow: auto; }
+.embedPreview { display: block; box-sizing: border-box; width: 100%; height: 80dvh; border: 1px solid var(--dsw-alias-border-l3); border-radius: var(--dsw-radius-md); }
 
 /* The results scroll independently of the transcript and keep the active card visible. */
 .results {
@@ -146,9 +147,8 @@
 .publishedHeader h1 { margin: 0; font-size: 20px; overflow-wrap: anywhere; }
 .replies { flex: 1; min-height: 0; overflow: auto; }
 .reply { margin: 0 0 18px; }
-.question, .answer { white-space: pre-wrap; overflow-wrap: anywhere; }
-.question { width: fit-content; max-width: 90%; margin-inline-start: auto; padding: 8px 12px; background: var(--dsw-alias-bg-layer-2); border-radius: 8px; }
-.answer { margin: 10px 0; }
+.question { white-space: pre-wrap; overflow-wrap: anywhere; width: fit-content; max-width: 90%; margin-inline-start: auto; padding: 8px 12px; background: var(--dsw-alias-bg-layer-2); border-radius: 8px; }
+.answer { margin: 10px 0; overflow-wrap: anywhere; }
 .ask { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 8px; }
 
 /* Use the existing sidebar's wide and rail positions for the settings menu. */

@@ -108,11 +108,12 @@ function KnowledgeResultsTab({ useTabInfo, locatePage, t }: PropsRuntime<'sideba
  * @param t - Localized fragment labels.
  * @param onOpen - Native results navigation when the shell is present.
  * @param locatePage - Optional PDF locator for an embedded original-file preview.
+ * @param visitorSessionId - Session to authorize original-file previews in a published Skill.
  * @returns An inline renderer, or undefined when the reply cites none of these sources.
  */
 export function createKnowledgeProse(
   blocks: readonly string[], sources: Iterable<OntologyKnowledgeSource>, t: PropsLocale<typeof NS>['t'],
-  onOpen?: (selection: KnowledgeSelection) => void, locatePage?: PdfExcerptLocator,
+  onOpen?: (selection: KnowledgeSelection) => void, locatePage?: PdfExcerptLocator, visitorSessionId?: string,
 ): MarkdownProseRenderer | undefined {
   const references: Reference[] = []
   for (const block of blocks) {
@@ -124,24 +125,31 @@ export function createKnowledgeProse(
   }
   if (references.length === 0) return undefined
   const byId = new Map<string, OntologyKnowledgeSource>()
-  const byLink = new Map<string, OntologyKnowledgeSource>()
+  const byLink = new Map<string, OntologyKnowledgeSource | null>()
+  const visitor = visitorSessionId !== undefined
   for (const source of sources) {
     const id = source.citationId.toLowerCase()
     if (!byId.has(id)) byId.set(id, source)
-    addFileLinks(byLink, source)
+    addFileLinks(byLink, source, visitor)
   }
   const explicit = new Set<OntologyKnowledgeSource>()
-  const citedFiles = new Map<string, OntologyKnowledgeSource>()
+  const citedFiles = new Map<string, OntologyKnowledgeSource | null>()
   for (const reference of references) {
     if (reference.kind !== 'citation') continue
     const source = byId.get(reference.value)
     if (source === undefined) continue
     explicit.add(source)
-    addFileLinks(citedFiles, source)
+    addFileLinks(citedFiles, source, visitor)
   }
   const sourceForLink = (url: string) => {
-    const path = url.split(/[?#]/u, 1)[0] ?? ''
-    return citedFiles.get(path) ?? byLink.get(path)
+    let path = url.split(/[?#]/u, 1)[0] ?? ''
+    if (visitor) {
+      try { path = decodeURIComponent(path).replace(/^\.\//u, '') }
+      catch (_invalidEscape) { return undefined }
+      if (path.startsWith('//') || URL.canParse(path)) return undefined
+    }
+    const source = byLink.get(path)
+    return source == null ? undefined : citedFiles.get(path) ?? source
   }
   const byDocument = new Map<string, OntologyKnowledgeSource[]>()
   for (const source of byId.values()) {
@@ -168,10 +176,13 @@ export function createKnowledgeProse(
   }
   if (cited.length === 0) return undefined
   const answerText = blocks.join('\n\n')
+  const selection = (index: number): KnowledgeSelection => ({ sources: cited, index, answerText, visitorSessionId })
   const fileReference = (source: OntologyKnowledgeSource, index: number, children: readonly ReactNode[], key?: number) => (
     <Fragment key={key}>
-      <KnowledgeFileLink source={source} answerText={answerText} locatePage={locatePage} t={t}>{children}</KnowledgeFileLink>
-      {!explicit.has(source) && <KnowledgeCitation selection={{ sources: cited, index, answerText }}
+      <KnowledgeFileLink source={source} answerText={answerText} locatePage={locatePage} visitorSessionId={visitorSessionId} t={t}>
+        {children}
+      </KnowledgeFileLink>
+      {!explicit.has(source) && <KnowledgeCitation selection={selection(index)}
         onOpen={onOpen} locatePage={locatePage} t={t} />}
     </Fragment>
   )
@@ -186,7 +197,7 @@ export function createKnowledgeProse(
       parts.push(value.slice(cursor, reference.index), reference.kind === 'document'
         ? fileReference(source, index, [reference.text], reference.index)
         : <KnowledgeCitation key={reference.index}
-          selection={{ sources: cited, index, answerText }} onOpen={onOpen} locatePage={locatePage} t={t} />)
+          selection={selection(index)} onOpen={onOpen} locatePage={locatePage} t={t} />)
       cursor = reference.index + reference.text.length
     }
     if (cursor === 0) return undefined
@@ -203,11 +214,19 @@ export function createKnowledgeProse(
   return decorate
 }
 
-/** Match only file destinations carried by verified retrieval results. */
-function addFileLinks(index: Map<string, OntologyKnowledgeSource>, source: OntologyKnowledgeSource): void {
+/** Recognize exact retrieval paths and reject aliases shared by more than one file. */
+function addFileLinks(index: Map<string, OntologyKnowledgeSource | null>, source: OntologyKnowledgeSource, visitor: boolean): void {
   const path = '/api/projects/' + source.projectId + '/files/' + source.fileId
-  for (const link of [source.fileId, path + '/content', path + '/preview']) {
-    if (!index.has(link)) index.set(link, source)
+  const links = [source.fileId, path + '/content', path + '/preview']
+  if (visitor) {
+    links.push(source.fileName)
+    const original = source['ontology-file-path']
+    if (original !== undefined) links.push(original, original.slice(1))
+  }
+  for (const link of links) {
+    const previous = index.get(link)
+    if (previous === undefined) index.set(link, source)
+    else if (previous !== null && (previous.projectId !== source.projectId || previous.fileId !== source.fileId)) index.set(link, null)
   }
 }
 
@@ -222,8 +241,9 @@ function* availableSources(state: Readonly<KnowledgeTurn>): Iterable<OntologyKno
  * @param ctx - Browser conversation, locale, and slot services.
  * @param compact - Whether the chat is embedded without the application shell.
  * @param locatePage - Reads the original PDF's text when a fragment has no recorded page.
+ * @param visitor - Use the published Skill visitor transport for original-file requests.
  */
-export function installKnowledgeCitations(ctx: Context, compact: boolean, locatePage: PdfExcerptLocator): void {
+export function installKnowledgeCitations(ctx: Context, compact: boolean, locatePage: PdfExcerptLocator, visitor = false): void {
   ctx.effect(() => ctx.uiConversation.events.register(knowledgeTurn))
   const t = ctx.locale.bind(NS)
   if (!compact) ctx.inject(['sidebarRight', 'sidebarRightTabs'], (scope) => {
@@ -256,7 +276,7 @@ export function installKnowledgeCitations(ctx: Context, compact: boolean, locate
       const sidebar = compact ? undefined : ctx.get('sidebarRight')
       return createKnowledgeProse(blocks, availableSources(state), t, sidebar === undefined ? undefined : (selection) => {
         sidebar.openTabIn(sessionId, tabKind, { params: { ontologyKnowledge: selection } })
-      }, locatePage)
+      }, locatePage, visitor ? sessionId : undefined)
     },
   })
 }

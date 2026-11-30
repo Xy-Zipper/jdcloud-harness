@@ -203,6 +203,28 @@ function timestamp(value: unknown): string | undefined {
 export function installOntologyLoginUi(ctx: ClientContext): void {
   const parameters = new URLSearchParams(window.location.search)
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-ontology-login: dictionaries')
+  // The document preview plugin loads its PDF worker only when a citation needs text lookup.
+  const locatePage: PdfExcerptLocator = async (data, prose, signal, position) => ctx.get('pdfExcerptLocator')?.(data, prose, signal, position)
+  const visitor = (window as Window & { __ONTOLOGY_SKILL_VISIT__?: { sessionId: string; model: string } }).__ONTOLOGY_SKILL_VISIT__
+  if (visitor !== undefined) {
+    // Let the normal AppFrame, Chat, native composer and workspace navigation own this page.
+    installKnowledgeCitations(ctx, false, locatePage, true)
+    ctx.effect(() => installOntologyBrand(ctx))
+    ctx.slots.inject('conversation.input.model', () => ctx.slots.register({
+      name: 'conversation.input.model', priority: -100,
+      inject: () => ({ modelName: visitor.model }),
+    }, ({ modelName }: { modelName: string }) => modelName))
+    ctx.inject(['sessions'], (scope) => {
+      let opened = false
+      const select = () => {
+        const id = scope.sessions.list.getSnapshot().ids.find(id => String(id) === visitor.sessionId)
+        if (!opened && id !== undefined) { opened = true; scope.uiWorkspace.openSession(id) }
+      }
+      scope.effect(() => scope.sessions.list.subscribe(select))
+      select()
+    })
+    return
+  }
   let active = true
   let disposeGate: (() => void) | undefined
   let disposeAccount: (() => void) | undefined
@@ -219,9 +241,6 @@ export function installOntologyLoginUi(ctx: ClientContext): void {
   const skillParameter = parameters.get('knowledgeSkill')
   const knowledgeSkill = skillParameter === null ? undefined : /^ks_[a-zA-Z0-9-]+$/u.test(skillParameter) ? skillParameter : 'ks_invalid'
   const modeling = embedded && knowledgeSkill === undefined && parameters.get('ontologyEmbed') === '1'
-  // The document preview plugin loads its PDF worker only when a citation needs text lookup.
-  const locatePage: PdfExcerptLocator = async (data, prose, signal, position) => ctx.get('pdfExcerptLocator')?.(data, prose, signal, position)
-
   const resetIdentityView = (): void => {
     // Token rotation preserves an open modeling Session; a new identity or Project prepares its own selection.
     if (active && (!modeling || modelingKey === undefined)) ctx.uiWorkspace.clearSelection()

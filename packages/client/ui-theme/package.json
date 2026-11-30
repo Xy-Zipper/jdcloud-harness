@@ -25,6 +25,7 @@
     "./src/*": "./src/*",
     "./package.json": "./package.json",
     "./brand-font.css": "./lib/styles/brand-font.css",
+    "./conversation-theme.css": "./lib/styles/conversation-theme.css",
     "./locale/*.json": "./locale/*.json"
   },
   "dsh": {

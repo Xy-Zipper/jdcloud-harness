@@ -19,6 +19,7 @@ import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import type {} from '@deepseek-ai/dsh-cmdline'
 import z from '@deepseek-ai/schemastery'
 export type { TypertGatewayFaultDetails } from './remote-error-codes.ts'
+export { RemoteStreamMuxServer } from './stream-server.ts'
 import {
   RemoteError,
   isRemoteJsonValue,

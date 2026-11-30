@@ -172,7 +172,7 @@
         "index": 0,
         "id": "call_ontology_inspect",
         "name": "ontology_inspect_data_source",
-        "argumentsDelta": "{\"project_id\":\"project-sales\",\"data_source_id\":\"source-orders\"}"
+        "argumentsDelta": "{\"project_id\":\"project-sales\",\"data_source_id\":\"source-orders\",\"resource_ref\":\"orders\"}"
       },
       {
         "type": "block-end",
@@ -181,7 +181,7 @@
           "type": "tool-call",
           "id": "call_ontology_inspect",
           "name": "ontology_inspect_data_source",
-          "arguments": "{\"project_id\":\"project-sales\",\"data_source_id\":\"source-orders\"}"
+          "arguments": "{\"project_id\":\"project-sales\",\"data_source_id\":\"source-orders\",\"resource_ref\":\"orders\"}"
         }
       },
       {
@@ -222,6 +222,86 @@
           "id": "call_ontology_bind",
           "name": "ontology_update_draft_bindings",
           "arguments": "{\"project_id\":\"project-sales\",\"expected_updated_at\":\"2026-11-12T10:01:00Z\",\"bindings\":[{\"objectTypeId\":\"object-order\",\"resourceRef\":\"orders\",\"primaryKey\":\"_id\",\"properties\":[{\"propertyId\":\"orderId\",\"sourceField\":\"_id\"}]}]}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 10,
+          "outputTokens": 5
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "tool-calls"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 0,
+        "id": "call_ontology_list_types",
+        "name": "ontology_list_objects",
+        "argumentsDelta": "{\"project_id\":\"project-sales\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "tool-call",
+          "id": "call_ontology_list_types",
+          "name": "ontology_list_objects",
+          "arguments": "{\"project_id\":\"project-sales\"}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 10,
+          "outputTokens": 5
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "tool-calls"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 0,
+        "id": "call_ontology_query_types",
+        "name": "ontology_query_objects",
+        "argumentsDelta": "{\"project_id\":\"project-sales\",\"object_type_id\":\"object-order\",\"filters\":[{\"property_id\":\"orderId\",\"value\":\"order-snapshot\"}]}"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "tool-call",
+          "id": "call_ontology_query_types",
+          "name": "ontology_query_objects",
+          "arguments": "{\"project_id\":\"project-sales\",\"object_type_id\":\"object-order\",\"filters\":[{\"property_id\":\"orderId\",\"value\":\"order-snapshot\"}]}"
         }
       },
       {

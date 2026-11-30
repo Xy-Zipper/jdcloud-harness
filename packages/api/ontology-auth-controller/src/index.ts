@@ -25,6 +25,7 @@ import {
 import type {
   OntologyAuthStatus,
   OntologyAuthenticatedRequest,
+  OntologyKnowledgeSource,
   OntologyLoginRequest,
   OntologyModelingContext,
   OntologyProjectContext,
@@ -108,6 +109,7 @@ export class OntologyAuthController extends TypertRemoteService {
   private readonly fetcher: typeof fetch
   private readonly externalRequests = new AsyncLocalStorage<ExternalAuthPayload>()
   private readonly resourceScope = new AsyncLocalStorage<string>()
+  private readonly embedSessions = new AsyncLocalStorage<ReadonlySet<SessionId>>()
   private readonly modelingAgents = new WeakSet<Agent>()
 
   /** @param ctx - Host context carrying browser sessions and durable credentials. @param config - Runtime connection policy. */
@@ -124,6 +126,12 @@ export class OntologyAuthController extends TypertRemoteService {
       : resolve(configuredWorkspaceDirectory)
     this.fetcher = globalThis.fetch
     ctx.on('api-session/prompt-admission', async (request, next) => {
+      const visit = this.embedSessions.getStore()
+      if (visit !== undefined) {
+        if (!visit.has(request.sessionId)) throw authRequired('missing')
+        await next()
+        return
+      }
       if (this.externalRequests.getStore() !== undefined) {
         await next()
         return
@@ -630,6 +638,52 @@ export class OntologyAuthController extends TypertRemoteService {
     })
   }
 
+  /** Bind a server-admitted iframe operation to its own sessions and resource grants. */
+  runEmbedVisit<T>(scope: string, sessions: ReadonlySet<SessionId>, operation: () => T): T {
+    return this.resourceScope.run(scope, () => this.embedSessions.run(sessions, operation))
+  }
+
+  /** Load the release or its knowledge hits for the admitted website and optional verified key. */
+  async fetchEmbedRole(id: string, origin: string, signal: AbortSignal,
+    options?: { question?: string; key?: string; keyId?: string }): Promise<Response> {
+    return options?.question === undefined
+      ? this.fetchEmbeddedSkill(id, origin, 'native-role', signal, this.requestTimeoutMs, undefined, options)
+      : this.fetchEmbeddedSkill(id, origin, 'native-search', signal, 30_000, { question: options.question }, options)
+  }
+
+  /**
+   * Read the original of a source verified in the visitor's Session.
+   * @param id - Published Skill that produced the citation.
+   * @param origin - Website admitted when the visitor opened the iframe.
+   * @param release - Version and activation generation the visitor entered.
+   * @param source - Source from the successful knowledge tool result.
+   * @param signal - Lifetime of the preview request and the visit.
+   * @param keyId - Verified embed key when the visit restores saved conversations.
+   */
+  async fetchEmbedSource(id: string, origin: string, release: { version: number; generation: string },
+    source: OntologyKnowledgeSource, signal: AbortSignal, keyId?: string): Promise<Response> {
+    const { fileId, knowledgeBaseId, documentId, chunkId, page } = source
+    return this.fetchEmbeddedSkill(id, origin, 'native-source', signal, 120_000, {
+      version: release.version, generation: release.generation, fileId, knowledgeBaseId, documentId,
+      ...(page === undefined ? { chunkId } : {}),
+    }, keyId === undefined ? undefined : { keyId })
+  }
+
+  private fetchEmbeddedSkill(id: string, origin: string, action: 'native-role' | 'native-search' | 'native-source',
+    signal: AbortSignal, timeoutMs: number, body?: object, credential?: { key?: string; keyId?: string }): Promise<Response> {
+    const token = process.env.FILE_ASSISTANT_SERVICE_TOKEN?.trim()
+    if (!token) throw new Error('Skill service is not configured')
+    return this.fetcher(this.baseUrl + '/api/runtime/skill-delivery/v1/skills/' + encodeURIComponent(id) + '/' + action, {
+      method: body === undefined ? 'GET' : 'POST', redirect: 'error', cache: 'no-store',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
+      headers: { authorization: 'Bearer ' + token, 'x-ontology-embed-origin': origin, 'content-type': 'application/json',
+        ...(credential?.key === undefined ? {} : { 'x-ontology-embed-key': credential.key }),
+        ...(credential?.keyId === undefined ? {} : { 'x-ontology-embed-key-id': credential.keyId }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    })
+  }
+
   private async withRuntimeToken<T>(
     signal: AbortSignal,
     send: (token: string, project: string | undefined, signal: AbortSignal) => Promise<T>,
@@ -698,6 +752,7 @@ export class OntologyAuthController extends TypertRemoteService {
 
   /** Resolve a stored login, rotating tokens once after Access Token expiry. */
   private async authentication(callerSignal: AbortSignal): Promise<AuthenticationState> {
+    if (this.embedSessions.getStore() !== undefined) return { kind: 'missing' }
     const record = await this.ctx.credentials.readRecord(this.authKey())
     if (record === undefined) return { kind: 'missing' }
     const auth = parseAuthRecord(record, this.baseUrl)

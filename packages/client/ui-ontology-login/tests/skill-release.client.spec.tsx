@@ -11,6 +11,8 @@ vi.mock('../src/client/knowledge-api.ts', () => ({ knowledgeRequest: vi.fn() }))
 afterEach(() => { cleanup(); vi.resetAllMocks() })
 
 const t: PropsLocale<'ontology.login'>['t'] = key => zh[key as OntologyLoginKey] ?? key
+const sk = 'sk_' + 'A'.repeat(26)
+const embedKey = { id: 'sek_existing', value: sk, preview: 'sk_AAAA…AAAA', createdAt: null }
 
 it('provides distinct browser and server integration codes for the same released role', () => {
   const base = document.createElement('base')
@@ -20,14 +22,21 @@ it('provides distinct browser and server integration codes for the same released
     const draft = { name: '资料助手', instructions: '', datasetIds: ['training'] }
     const onAction = vi.fn()
     render(<SkillRelease skill={{ id: 'ks_demo', projectId: 'project-training', draft, published: draft, revision: 1,
-      version: 1, delivery: { embedToken: 'ose_example', apiKeys: [{ id: 'sk_existing', preview: 'osk_ABC…TEST', createdAt: '2026-11-20T00:00:00Z' }] } }}
+      version: 1, delivery: { embedEnabled: true, embedKeys: [embedKey], apiKeys: [{ id: 'sk_existing', preview: 'osk_ABC…TEST', createdAt: '2026-11-20T00:00:00Z' }] } }}
     busy={false} onAction={onAction} onClearKey={() => {}} t={t} />)
     const iframe = screen.getByLabelText<HTMLTextAreaElement>('iframe 嵌入代码').value
-    expect(iframe).toContain('https://workbench.example/harness/api/ontology-skill/v1/chat#ose_example')
-    fireEvent.click(screen.getByRole('button', { name: '悬浮组件' }))
-    const widget = screen.getByLabelText<HTMLTextAreaElement>('悬浮组件嵌入代码').value
-    expect(widget).toContain('https://workbench.example/harness/api/ontology-skill/v1/widget.js')
-    expect(widget).toContain('data-skill-share="ose_example"')
+    expect(iframe).toContain('https://workbench.example/harness/api/ontology-skill/v1/skills/ks_demo/embed')
+    const snippet = new DOMParser().parseFromString(iframe, 'text/html').body
+    expect(Array.from(snippet.children, child => child.tagName)).toEqual(['IFRAME'])
+    expect(snippet.querySelector('iframe')?.getAttribute('src')).toBe('https://workbench.example/harness/api/ontology-skill/v1/skills/ks_demo/embed?keyId=sek_existing#sk=' + sk)
+    expect(iframe).not.toContain('ose_')
+    fireEvent.change(screen.getByLabelText('嵌入网站白名单'), { target: { value: '["portal.example.com","10.219.8.147"]' } })
+    fireEvent.click(screen.getByRole('button', { name: '保存白名单' }))
+    expect(onAction).toHaveBeenCalledWith('set-embed-sites', undefined, ['portal.example.com', '10.219.8.147'])
+    const preview = screen.getByRole('link', { name: '全屏预览' })
+    expect(preview.getAttribute('target')).toBe('_blank')
+    expect(preview.getAttribute('href')).toBe(snippet.querySelector('iframe')?.getAttribute('src'))
+    expect(screen.queryByRole('button', { name: '悬浮组件' })).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: 'API 接口' }))
     const reference = screen.getByRole('region', { name: 'API 接口文档' })
     fireEvent.click(within(reference).getByText('发起对话', { exact: true }))
@@ -56,6 +65,35 @@ it('provides distinct browser and server integration codes for the same released
   } finally {
     base.remove()
   }
+})
+
+it('requires a saved key and enabled embedding to preview the conversation', () => {
+  const draft = { name: '资料助手', instructions: '', datasetIds: [] }
+  const skill = { id: 'ks_demo', projectId: 'project-training', draft, published: draft, revision: 1, version: 1 }
+  const onAction = vi.fn()
+  const release = (embedEnabled: boolean, embedKeys = [embedKey]) =>
+    <SkillRelease skill={{ ...skill, delivery: { embedEnabled, embedKeys } }}
+      busy={false} onAction={onAction} onClearKey={() => {}} t={t} />
+  const view = render(release(false, []))
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: t('knowledgeEnableEmbed') }).disabled).toBe(true)
+  expect(screen.queryByLabelText('iframe 嵌入代码')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: t('knowledgeCreateEmbedKey') }))
+  expect(onAction).toHaveBeenCalledWith('issue-embed-key')
+  view.rerender(release(true))
+  fireEvent.click(screen.getByRole('button', { name: '嵌入预览' }))
+  expect(screen.getByTitle('Skill 对话').getAttribute('src')).toBe(screen.getByRole('link', { name: '全屏预览' }).getAttribute('href'))
+  fireEvent.click(screen.getByRole('button', { name: t('knowledgeDisableEmbed') }))
+  expect(onAction).toHaveBeenCalledWith('disable-embed')
+  view.rerender(release(false))
+  expect(screen.queryByRole('button', { name: /预览/ })).toBeNull()
+  expect(screen.queryByRole('link', { name: '全屏预览' })).toBeNull()
+  expect(screen.queryByTitle('Skill 对话')).toBeNull()
+  expect(screen.queryByLabelText('iframe 嵌入代码')).toBeNull()
+  view.rerender(release(true))
+  expect(screen.queryByTitle('Skill 对话')).toBeNull()
+  expect(screen.getByRole('link', { name: '全屏预览' }).getAttribute('href')).toContain('/skills/ks_demo/embed?keyId=sek_existing#sk=' + sk)
+  view.rerender(release(true, []))
+  expect(screen.queryByRole('link', { name: '全屏预览' })).toBeNull()
 })
 
 it('keeps saved roles visible and retries a failed knowledge base catalog', async () => {

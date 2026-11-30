@@ -483,20 +483,8 @@
 }
 
 .scrollBody {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-height: 0;
-  /* The product-wide 2px scrollbar offset (ui-workspace WorkspaceBrowser
-     `.list`, ui-sidebar-files FilesBody `.body`): the bar sits 2px clear of
-     the column's edge instead of flush against it. */
+  /* Leave the same 2px clearance at the column edge as the other scrollports. */
   margin-right: 2px;
-  overflow-y: auto;
-  /* Reserved unconditionally: the composer seat rides this box's content box in
-     Chat and its padding box under a view's composer overlay, so an `auto`
-     gutter moves the input card sideways by the bar's width whenever the two
-     differ ([decision](../../../../../../.agents/notes/archived/bug-fix/2026-08-04-composer-tab-gutter-reservation.md)). */
-  scrollbar-gutter: stable;
 }
 
 /* The bar also stops 2px short of the scroller's ends, matching its 2px edge

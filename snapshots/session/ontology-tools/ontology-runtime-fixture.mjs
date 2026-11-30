@@ -3,7 +3,7 @@
 /** Cordis plugin name. */
 export const name = 'ontology-runtime-fixture'
 
-/** Provide bounded Project and Action-preview responses without network credentials. */
+/** Replay Project, published type, and Action-preview reads without network credentials. */
 export function apply(ctx) {
   // Forward slashes identify the same directory on Windows and keep quoted runtime paths portable.
   ctx.on('agent/created', ({ agent }) => {
@@ -17,13 +17,33 @@ export function apply(ctx) {
     id: 'project-sales', name: 'Sales Operations', description: 'Published sales ontology',
     status: 'active', updatedAt, publishedVersion: 1,
   })
+  // Published membership is independent of the draft changes below.
+  const documentType = {
+    id: 'object-document', label: 'Business document', description: '',
+    primaryKey: { id: 'documentId', label: 'Document id', type: 'string', sourceField: '_id' },
+  }
+  const classificationRule = {
+    id: 'rule_order_document', label: 'Orders are business documents',
+    sourceTypeId: 'object-order', targetTypeId: documentType.id, enabled: true,
+  }
   ctx.provide('ontologyAuthController', {
     currentModelingContext: () => Promise.resolve(undefined),
     requestAuthenticated(request) {
       if (request.path === '/api/runtime/projects/project-sales/data-sources/inspect') {
+        const resource = { ref: 'orders', label: 'Orders', kind: 'collection', description: '销售订单表' }
+        if (request.body.resourceRef === resource.ref) {
+          return Promise.resolve({
+            dataSourceId: 'source-orders',
+            resource,
+            fields: [
+              { name: '_id', label: '_id', type: 'string', required: true, description: '订单主键' },
+              { name: 'status', label: 'status', type: 'string', required: false },
+            ],
+          })
+        }
         return Promise.resolve({
           dataSourceId: 'source-orders',
-          resources: [{ ref: 'orders', label: 'Orders', kind: 'collection' }],
+          resources: [resource],
         })
       }
       if (request.path === '/api/runtime/projects/project-sales/draft') {
@@ -65,6 +85,27 @@ export function apply(ctx) {
             description: 'Published sales ontology',
             releaseVersion: '2026.10.10',
           }],
+        })
+      }
+      if (request.method === 'GET' && request.path === '/api/runtime/projects/project-sales/objects') {
+        return Promise.resolve({
+          objects: [{
+            id: 'object-order', label: 'Order', description: 'Sales order',
+            primaryKey: { id: 'orderId', label: 'Order id', type: 'string', sourceField: '_id' },
+          }, documentType],
+          rules: [classificationRule],
+        })
+      }
+      if (request.method === 'POST' && request.path === '/api/runtime/projects/project-sales/objects/object-order/query') {
+        return Promise.resolve({
+          records: [{
+            objectTypeId: 'object-order', primaryKey: 'order-snapshot', properties: { orderId: 'order-snapshot' },
+            inferredTypes: [{
+              id: documentType.id, label: documentType.label, sourceTypeId: classificationRule.sourceTypeId,
+              ruleId: classificationRule.id, ruleLabel: classificationRule.label,
+            }],
+          }],
+          page: request.body.page, pageSize: request.body.pageSize, total: 1,
         })
       }
       if (request.method === 'GET' && request.path === '/api/runtime/action-invocations/invocation-snapshot') {

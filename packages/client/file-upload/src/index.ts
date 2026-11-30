@@ -15,6 +15,7 @@ import type {
 } from './types.ts'
 
 export type * from './types.ts'
+export { handleFileUploadHttp } from './http-route.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

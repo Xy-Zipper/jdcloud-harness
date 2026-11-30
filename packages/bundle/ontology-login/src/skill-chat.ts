@@ -1,32 +1,4 @@
-/** Public chat uses its own document and a share token held in the URL fragment. */
-export const skillChatPage = `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
-  <title>Skill</title>
-  <link rel="stylesheet" href="./chat.css">
-  <script defer src="./chat.js"></script>
-</head>
-<body>
-  <main>
-    <header><h1 id="title">Skill</h1></header>
-    <section id="messages" aria-live="polite"></section>
-    <p id="status" role="status"></p>
-    <form id="composer" hidden>
-      <label><span id="question-label"></span><textarea id="question" rows="2" maxlength="2000" required></textarea></label>
-      <button id="submit" type="submit" disabled></button>
-    </form>
-  </main>
-  <dialog id="sources" aria-labelledby="source-title">
-    <div class="dialog-head"><h2 id="source-title"></h2><button type="button" id="close-sources"></button></div>
-    <div id="source-list"></div>
-  </dialog>
-</body>
-</html>`
-
-/** Standalone chat adapts the workbench's compact form and source-card treatments. */
+/** Stylesheet kept for clients still loading the previous chat document. */
 export const skillChatStyle = `
   :root{color-scheme:light dark;--bg:#f1f5fb;--card:#fff;--ink:#10213a;--muted:#52667f;--line:#d4dfed;--accent:#156cfd;--tag:#eaf1fa}
   @media(prefers-color-scheme:dark){:root{--bg:#09090f;--card:#111118;--ink:#f5f7ff;--muted:#a7a8b4;--line:#2a2a38;--accent:#9ab6ff;--tag:#171720}}
@@ -39,6 +11,12 @@ export const skillChatStyle = `
   h1{font-size:20px;font-weight:600} h2{font-size:16px;font-weight:600}
   #messages{flex:1;min-height:0;overflow:auto;overscroll-behavior:contain}
   article{display:grid;gap:8px;margin-bottom:16px}
+  .question{justify-self:end;max-width:85%;padding:8px 12px;border-radius:8px;background:var(--tag);white-space:pre-wrap}
+  .answer{padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+  .answer>p{white-space:pre-wrap}
+  .tags{display:flex;flex-wrap:wrap;gap:6px}
+  .tags:not(:empty){margin-top:8px}
+  .tags button{min-height:24px;color:var(--accent);background:var(--tag);border-color:transparent}
   .question{justify-self:end;max-width:92%;padding:8px 12px;background:var(--tag);border:1px solid var(--line);border-radius:8px;white-space:pre-wrap}
   .answer,.source{padding:12px;background:var(--card);border:1px solid var(--line);border-radius:8px}
   .answer p,.source p{white-space:pre-wrap;margin-bottom:8px}
@@ -74,7 +52,7 @@ export const skillChatScript = /* javascript */ `(() => {
   const messages = get('messages');
   const sources = get('sources');
   const list = get('source-list');
-  const token = window.location.hash.slice(1);
+  const token = new URLSearchParams(window.location.hash.slice(1)).get('sk') ?? '';
   get('question-label').textContent = text('输入问题', 'Enter your question');
   get('source-title').textContent = text('检索结果', 'Search results');
   get('close-sources').textContent = text('关闭', 'Close');
@@ -112,7 +90,7 @@ export const skillChatScript = /* javascript */ `(() => {
     sources.showModal();
     list.children[selected]?.scrollIntoView({ block: 'nearest' });
   };
-  if (!/^ose_[A-Z2-7]{26,76}$/.test(token)) { status.textContent = failure(401); return; }
+  if (!/^sk_[A-Z2-7]{26,77}$/.test(token)) { status.textContent = failure(401); return; }
   status.textContent = text('正在加载…', 'Loading…');
   request().then((scene) => {
     title.textContent = document.title = scene.name;
@@ -132,7 +110,7 @@ export const skillChatScript = /* javascript */ `(() => {
       const turn = add(messages, 'article', '');
       add(turn, 'p', question, 'question');
       const answer = add(turn, 'div', '', 'answer');
-      add(answer, 'p', result.answer);
+      add(answer, 'p', result.answer.replace(/\\[R-[a-f0-9]{10}\\]/g, ''));
       const tags = add(answer, 'div', '', 'tags');
       for (const [index] of result.sources.entries()) {
         const button = add(tags, 'button', fragment(index));

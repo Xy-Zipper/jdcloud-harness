@@ -2,8 +2,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { bridgeFetchRequest } from '@deepseek-ai/dsh-client-connection'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import { skillChatPage, skillChatScript, skillChatStyle } from './skill-chat.ts'
+import { skillChatScript, skillChatStyle } from './skill-chat.ts'
 import { skillWidgetScript } from './skill-widget.ts'
+import { installSkillEmbed } from './skill-embed.ts'
 
 const prefix = '/api/ontology-skill/v1'
 const skillPath = /^skills\/(ks_[a-zA-Z0-9-]{1,80})\/(chat|sessions)(?:\/(ss_[a-zA-Z0-9-]{1,80}))?$/u
@@ -13,12 +14,23 @@ const skillPath = /^skills\/(ks_[a-zA-Z0-9-]{1,80})\/(chat|sessions)(?:\/(ss_[a-
  * @param ctx - Host HTTP, connection and configured Ontology services.
  */
 export function installSkillDeliveryHttp(ctx: Context): void {
+  const nativePage = installSkillEmbed(ctx)
   ctx.effect(() => ctx.webServer.register({
     kind: 'prefix', path: prefix, auth: 'embed',
     handler: (req, res) => bridgeFetchRequest(req, res, {
       requestBodyMode: () => 'buffered',
-      fetch: request => deliver(ctx, request),
-    }, ctx.connection.browserPeer, 16 * 1024),
+      fetch: (request) => {
+        const url = new URL(request.url)
+        const id = /^\/api\/ontology-skill\/v1\/skills\/(ks_[a-zA-Z0-9-]{1,80})\/embed$/u.exec(url.pathname)?.[1]
+        // The public key ID makes a switch between iframe URLs a full navigation.
+        const linkKeyId = url.searchParams.get('keyId') ?? undefined
+        const keyedLink = url.searchParams.size === 1 && linkKeyId !== undefined && /^sek_[a-zA-Z0-9-]{1,80}$/u.test(linkKeyId)
+        if (id !== undefined && (!url.search || keyedLink) && (request.method === 'GET' || request.method === 'HEAD')) {
+          return nativePage(request, id, linkKeyId)
+        }
+        return deliver(ctx, request)
+      },
+    }, ctx.connection.browserPeer, (req.url === `${prefix}/embed/chat` ? 48 : 16) * 1024),
   }), 'ontology: public skill delivery')
 }
 
@@ -26,17 +38,16 @@ async function deliver(ctx: Context, request: Request): Promise<Response> {
   const url = new URL(request.url)
   const path = url.pathname.slice(prefix.length + 1)
   if (url.search === '' && (request.method === 'GET' || request.method === 'HEAD')) {
-    const asset = path === 'chat' ? { body: skillChatPage, type: 'text/html' }
-      : path === 'chat.css' ? { body: skillChatStyle, type: 'text/css' }
-        : path === 'chat.js' ? { body: skillChatScript, type: 'text/javascript' }
-          : path === 'widget.js' ? { body: skillWidgetScript, type: 'text/javascript' } : undefined
+    if (path === 'chat') return readSkillChat(ctx, request)
+    const asset = path === 'chat.css' ? { body: skillChatStyle, type: 'text/css' }
+      : path === 'chat.js' ? { body: skillChatScript, type: 'text/javascript' }
+        : path === 'widget.js' ? { body: skillWidgetScript, type: 'text/javascript' } : undefined
     if (asset !== undefined) return new Response(request.method === 'HEAD' ? null : asset.body, { headers: {
       'content-type': `${asset.type}; charset=utf-8`,
-      'cache-control': path === 'chat' ? 'no-store' : 'public, max-age=300',
+      'cache-control': 'public, max-age=300',
       'cross-origin-resource-policy': 'cross-origin',
       'x-content-type-options': 'nosniff',
       'referrer-policy': 'no-referrer',
-      ...(path === 'chat' ? { 'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'" } : {}),
     } })
   }
   const method = request.method
@@ -65,6 +76,25 @@ async function deliver(ctx: Context, request: Request): Promise<Response> {
     return error instanceof Error && error.name === 'TimeoutError'
       ? failure(504, 'knowledge_timeout') : failure(502, 'knowledge_unavailable')
   }
+}
+
+/** Serve the native browser entry and resolve its bundles below the Harness mount. */
+async function readSkillChat(ctx: Context, request: Request): Promise<Response> {
+  const resource = await ctx.webServer.readResource(
+    new Request(new URL('/skill-chat.html', request.url), { method: request.method, signal: request.signal }),
+    ctx.connection.browserPeer,
+  )
+  if (!resource.ok) return failure(503, 'skill_chat_unavailable')
+  const html = request.method === 'HEAD' ? null
+    : (await resource.text()).replace(/((?:src|href)=")\.\/assets\//gu, '$1../../../assets/')
+  return new Response(html, { headers: {
+    'content-type': 'text/html; charset=utf-8',
+    'cache-control': 'no-store',
+    'cross-origin-resource-policy': 'cross-origin',
+    'x-content-type-options': 'nosniff',
+    'referrer-policy': 'no-referrer',
+    'content-security-policy': "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'",
+  } })
 }
 
 function failure(status: number, code: string): Response {

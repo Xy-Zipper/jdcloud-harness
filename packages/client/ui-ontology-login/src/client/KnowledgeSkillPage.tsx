@@ -116,7 +116,7 @@ function ProjectSkills({ t, project }: Copy & { project: KnowledgeOption }) {
   }
 
   // Serialize editor and release changes so a save cannot restore stale credential state.
-  const run = async (action: Task, keyId?: string): Promise<void> => {
+  const run = async (action: Task, keyId?: string, allowedSites?: string[]): Promise<void> => {
     if (request.current !== undefined || ((action === 'save' || action === 'publish') && !canWrite)) return
     const controller = new AbortController()
     request.current = controller
@@ -147,7 +147,7 @@ function ProjectSkills({ t, project }: Copy & { project: KnowledgeOption }) {
         setNotice('knowledgeSkillDeleted')
         return
       } else if (selected !== undefined) {
-        const response = await knowledgeRequest(`${collection}/${selected.id}/delivery`, controller.signal, { action, keyId })
+        const response = await knowledgeRequest(`${collection}/${selected.id}/delivery`, controller.signal, { action, keyId, allowedSites })
         const change = await response.json() as SkillDeliveryUpdate
         if (controller.signal.aborted) return
         remember({ ...selected, delivery: change.delivery })
@@ -242,7 +242,7 @@ function ProjectSkills({ t, project }: Copy & { project: KnowledgeOption }) {
           {selected?.published !== undefined && <SkillRelease key={selected.id} skill={selected} busy={busy}
             issuedKey={issuedKey} keyFailure={keyFailure} pendingKey={task === 'issue-key' || task === 'revoke-key' ? task : undefined}
             onClearKey={() => { setIssuedKey(undefined); setKeyFailure(undefined) }}
-            onAction={(action, keyId) => { void run(action, keyId) }} t={t} />}
+            onAction={(action, keyId, allowedSites) => { void run(action, keyId, allowedSites) }} t={t} />}
         </div>
       </div>}
       {selected !== undefined && <Modal open={confirmDelete} tone="warning" title={t('knowledgeDeleteSkill')} closeLabel={t('knowledgeClose')}

@@ -15,6 +15,7 @@ import type {
   OntologyProjectSummary,
   OntologyPropertyId,
   OntologyPropertySummary,
+  OntologyRuleSummary,
 } from './types.ts'
 
 /** One page of published Object records. */
@@ -102,11 +103,18 @@ export function readProjects(value: unknown): { readonly projects: readonly Onto
 /**
  * Parse the published Object summary list.
  * @param value Untrusted Ontology Runtime response.
- * @returns Validated published Object summaries.
+ * @returns Validated Object summaries and published inference rules.
  */
-export function readObjects(value: unknown): { readonly objects: readonly OntologyObjectSummary[] } {
+export function readObjects(value: unknown): {
+  readonly objects: readonly OntologyObjectSummary[]
+  readonly rules?: readonly OntologyRuleSummary[]
+} {
   const record = requireRecord(value, 'Ontology Object list')
-  return { objects: requireArray(record['objects'], 'Ontology Objects').map(readObjectSummary) }
+  const rules = record['rules']
+  return {
+    objects: requireArray(record['objects'], 'Ontology Objects').map(readObjectSummary),
+    ...(rules === undefined ? {} : { rules: requireArray(rules, 'Ontology rules').map(readRuleSummary) }),
+  }
 }
 
 /**
@@ -265,6 +273,24 @@ function readObjectSummary(value: unknown): OntologyObjectSummary {
   }
 }
 
+/** Retain rule edges and the optional Property match used by the Runtime. */
+function readRuleSummary(value: unknown): OntologyRuleSummary {
+  const rule = requireRecord(value, 'Ontology rule')
+  const condition = rule['condition'] === undefined ? undefined : requireRecord(rule['condition'], 'Ontology rule condition')
+  return {
+    id: requireId(rule['id'], 'Ontology rule id'),
+    label: requireString(rule['label'], 'Ontology rule label'),
+    sourceTypeId: objectTypeId(rule['sourceTypeId'], 'Ontology rule source type'),
+    targetTypeId: objectTypeId(rule['targetTypeId'], 'Ontology rule target type'),
+    ...(condition === undefined ? {} : {
+      condition: {
+        propertyId: propertyId(condition['propertyId'], 'Ontology rule Property id'),
+        equals: requireString(condition['equals'], 'Ontology rule comparison'),
+      },
+    }),
+  }
+}
+
 function readPropertySummary(value: unknown): OntologyPropertySummary {
   const record = requireRecord(value, 'Ontology Property summary')
   return {
@@ -330,12 +356,28 @@ function readActionMapping(value: unknown): OntologyActionMapping {
   }
 }
 
+/** Preserve validated membership evidence alongside the record's declared type. */
 function readObjectRecord(value: unknown): OntologyObjectRecord {
   const record = requireRecord(value, 'Ontology Object record')
+  const inferredTypes = record['inferredTypes']
   return {
     objectTypeId: objectTypeId(record['objectTypeId'], 'Ontology record Object Type id'),
     primaryKey: requireJson(record['primaryKey'], 'Ontology record primary key'),
     properties: requireJsonRecord(record['properties'], 'Ontology record properties'),
+    ...(inferredTypes === undefined ? {} : {
+      inferredTypes: requireArray(inferredTypes, 'Ontology inferred Object Types').map((value) => {
+        const type = requireRecord(value, 'Ontology inferred Object Type')
+        return {
+          id: objectTypeId(type['id'], 'Ontology inferred Object Type id'),
+          label: requireString(type['label'], 'Ontology inferred Object Type label'),
+          ...(type['ruleId'] === undefined ? {} : {
+            sourceTypeId: objectTypeId(type['sourceTypeId'], 'Ontology inference source Type id'),
+            ruleId: requireId(type['ruleId'], 'Ontology inference rule id'),
+            ruleLabel: requireString(type['ruleLabel'], 'Ontology inference rule label'),
+          }),
+        }
+      }),
+    }),
   }
 }
 

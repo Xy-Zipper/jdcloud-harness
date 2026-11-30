@@ -325,9 +325,11 @@ The API forwards model-provided stream fields but does not generate or expose hi
 
 [中文接口文档](EXTERNAL_API.zh.md#knowledge-skill-integration)
 
-In Harness, open More → Skills. The workbench shows the current Ontology project's Skills. In standalone Harness, select a project first. Set the role instructions and knowledge bases, then publish. An empty knowledge-base selection searches the project's files in all available bases. Publish again to apply draft edits. Deleting a Skill revokes its public links and keys and removes its API sessions and history.
+In the Ontology workbench, open Skill management for the current project. Choose a folder containing `SKILL.md` and select the knowledge bases, then publish. An empty selection searches the project's files in all available bases. Publish again to apply draft edits. Deleting a Skill revokes its public links and keys and removes its API sessions and history.
 
-Enable external embedding under Publish and integrate. Copy the Full-page iframe or Chat widget snippet into the destination site. The iframe fills its container, and the widget opens chat from the lower-right corner. Anyone holding the share link can ask questions and see cited excerpts. Disabling embedding revokes the credential in both snippets. Original file previews use the signed-in workbench's project permissions.
+In the Ontology workbench, open **Manage embed SK Keys** to create a key and enable iframe embedding. Select a key, then copy its iframe code. Keep the complete URL, including the public `keyId` parameter and the `#sk=<SK_KEY>` fragment. Each link needs a valid SK Key to open the native Harness conversation. Everyone with the same key can access its history. Issue separate keys for users or entry points that need separate conversations. Administrators can copy saved SK Keys again. For a key issued before this change, open its existing link once and refresh Skill management to display the saved value.
+
+The iframe uses the published role, its selected knowledge bases, a fixed model, and native attachments. The default website allowlist `[]` admits any site with a valid SK Key. A list such as `["portal.example.com","10.219.8.147:8080"]` admits those parent websites. Omitting the port matches all HTTP and HTTPS ports on that host. Keep `referrerpolicy="origin"` on the iframe and open full-page links from an allowed origin when the list is restricted. The document also sends a `frame-ancestors` policy. Disabling embedding or revoking its SK Key ends access.
 
 ### Authentication and service address
 

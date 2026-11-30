@@ -5,6 +5,7 @@
 export type { CodeToolbarLabels } from './CodeToolbar.tsx'
 export { UserMessageBubble } from './UserMessageBubble.tsx'
 export type { UserMessageBubbleProps } from './UserMessageBubble.tsx'
+export { CompactConversation, ComposerAction, ComposerCard, ConversationComposerSeat, ConversationHeader, ConversationScroll } from './ConversationSurface.tsx'
 export { StateDot } from './StateDot.tsx'
 export type { StateDotState } from './StateDot.tsx'
 export { DisclosureRow } from './DisclosureRow.tsx'
@@ -130,6 +131,7 @@ export type { MarkdownProseRenderer } from './markdown/render.tsx'
 export { extractMarkdownPlainText } from './markdown/plain-text.ts'
 export type { MarkdownPlainTextMode, MarkdownPlainTextOptions } from './markdown/plain-text.ts'
 export * from './icons/index.tsx'
+export { createProductIconSprite } from './icons/sprite.ts'
 export {
   PluginArtworkTerminal, PluginArtworkLoop, PluginArtworkSubagent, PluginArtworkSearch, PluginArtworkDefault,
 } from './plugin-artwork.tsx'

@@ -21,10 +21,13 @@ export function installKnowledgeHttp(ctx: Context): void {
     kind: 'prefix', path: prefix, auth: 'required',
     handler(req, res, peer) {
       if (peer === undefined) { res.writeHead(401).end(); return }
+      const endpoint = (req.url ?? '').slice(prefix.length + 1)
+      // Browser Skill chat may include four preceding question/answer pairs.
+      const bodyLimit = (skillAsk.test(endpoint) ? 48 : 32) * 1024
       return ctx.waterfall('connection/request', req, res, () => bridgeFetchRequest(req, res, {
         requestBodyMode: () => 'buffered',
         fetch: request => relay(ctx, request),
-      }, peer, 32 * 1024))
+      }, peer, bodyLimit))
     },
   }), 'ontology: knowledge browser proxy')
 }

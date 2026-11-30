@@ -291,7 +291,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_list_objects`
 
-List published Object Types in one authorized Ontology Project.
+List published Object Types and enabled inference rules in one authorized Ontology Project.
 
 ```json
 {
@@ -357,7 +357,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_query_objects`
 
-Query one published Object Type with bounded pagination and Property-id equality filters.
+Query one published Object Type with bounded pagination and Property-id equality filters. Use the rules from ontology_list_objects to find source types for inferred membership. Record inferredTypes identify which rules matched.
 
 ```json
 {

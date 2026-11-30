@@ -614,6 +614,8 @@ export function SkillPickerView({
 
 /** Slot-facing adapter that keeps framework standard props outside the visual component. */
 export function SkillPicker(props: SkillPickerProps) {
+  // Restricted Sessions cannot open a picker whose catalog they cannot read.
+  if (props.useAccess('skills/list') === false) return null
   return <SkillPickerView
     available={props.available}
     inputActions={props.inputActions}

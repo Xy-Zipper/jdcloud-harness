@@ -243,6 +243,9 @@ describe('Ontology login through a real Loader composition', () => {
     expect(seen[0]?.tools).toBeUndefined()
     expect(seen[0]?.sessionId).toBeUndefined()
     expect(seen[0]?.system).toMatchSnapshot()
+    const skill = { ...input, instructions: '技能资料 references/guide.md\n' + '培训要求。'.repeat(1600) }
+    await expect((await post(skill)).json()).resolves.toEqual(supported)
+    expect(seen.at(-1)?.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: JSON.stringify(skill) }] }])
     const followUp = { ...input, history: [{ question: '哪份合同？', answer: '项目合同。' }] }
     await expect((await post(followUp)).json()).resolves.toEqual(supported)
     expect(seen.at(-1)?.system).toContain('事实依据与引证必须来自当前 sources')
@@ -256,6 +259,17 @@ describe('Ontology login through a real Loader composition', () => {
     const marked = { answer: `${supported.answer}[${publicId}]\n\n验收需提交报告。[${otherPublicId}]`, sourceIds: [publicId, otherPublicId] }
     output = JSON.stringify(marked)
     await expect((await post(inline)).json()).resolves.toEqual(marked)
+    const publishedPrompt = seen.at(-1)?.system
+    expect(publishedPrompt).toContain('逐项保留与问题相关的用途、条件、数值、单位和例外')
+    expect(publishedPrompt).not.toContain('简明的答复')
+    expect(publishedPrompt).toMatchSnapshot('published Skill answer')
+    const streamed = await socketFetch(endpoint, {
+      method: 'POST',
+      headers: { ...auth, 'content-type': 'application/json', accept: 'application/x-ndjson' },
+      body: JSON.stringify(inline),
+    })
+    await expect(streamed.text()).resolves.toContain('"type":"done"')
+    expect(seen.at(-1)?.system).toBe(publishedPrompt)
     expect(seen.at(-1)?.system).toContain('把 [片段 id] 放在所支持的句子或段落后')
     output = JSON.stringify({ answer: supported.answer, sourceIds: [publicId] })
     expect((await post(inline)).status).toBe(502)
@@ -362,6 +376,43 @@ describe('Ontology login through a real Loader composition', () => {
       expect(JSON.parse(await (await post()).text())).toEqual({ type: 'error', error: 'invalid_model_answer' })
     } finally {
       finish.resolve(undefined)
+    }
+  })
+
+  it('serves the actual Harness application document to published Skill visitors', async () => {
+    vi.stubEnv('FILE_ASSISTANT_SERVICE_TOKEN', 'skill-test')
+    const fetcher = vi.fn(async (_input: unknown, init?: RequestInit) => {
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer skill-test')
+      return new Headers(init?.headers).get('x-ontology-embed-origin') === 'https://portal.example.com'
+        ? Response.json({ id: 'ks_test', name: '资料角色', version: 1, generation: 'enabled', instructions: '私有角色', allowedSites: ['portal.example.com'] })
+        : new Response(null, { status: 403 })
+    })
+    const context = await bootComposition(fetcher)
+    const release = context.webServer.registerFallback({
+      resource(request, peer) {
+        expect(new URL(request.url).pathname).toBe('/')
+        expect(peer?.principal.kind).not.toBe('owner')
+        return Promise.resolve(new Response('<!doctype html><html><head><base href="./"><script>window.__DSH_BOOT__={}</script><script type="module" src="./assets/main.js"></script></head><body><div id="root"></div></body></html>'))
+      },
+    })
+    try {
+      const url = `http://127.0.0.1:${String(context.webServer.port)}/api/ontology-skill/v1/skills/ks_test/embed`
+      const page = await socketFetch(url, {
+        headers: { referer: 'https://portal.example.com/path', 'sec-fetch-site': 'cross-site', 'sec-fetch-dest': 'iframe' },
+      })
+      expect(page.status).toBe(200)
+      expect(page.headers.get('cache-control')).toBe('no-store')
+      expect(page.headers.get('content-security-policy')).toContain("script-src 'self'")
+      expect(page.headers.get('content-security-policy')).toContain("font-src 'self' data:")
+      const html = await page.text()
+      expect(html).toContain('<base href="../../../../../">')
+      expect(html).toContain('src="./assets/main.js"')
+      expect(html).toContain('__DSH_BOOT__')
+      expect(html).not.toContain('私有角色')
+      expect(page.headers.get('content-security-policy')).toContain('frame-ancestors https://portal.example.com:* http://portal.example.com:*')
+      expect((await socketFetch(url)).status).toBe(403)
+    } finally {
+      release()
     }
   })
 

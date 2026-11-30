@@ -34,7 +34,16 @@ try {
       gate.resolve()
     }).catch((error: unknown) => { gate.reject(error) })
   }
-  void entry.run(desktop === undefined ? undefined : reportFailure)
+  const visit = document.querySelector<HTMLMetaElement>('meta[name="ontology-skill-visit"]')?.content
+  if (visit && desktop === undefined) {
+    void import('./skill-visit.ts').then(module => module.enterSkillVisit(visit)).then(() => entry.run()).catch((error: unknown) => {
+      el.setAttribute('role', 'alert')
+      const zh = navigator.language.startsWith('zh')
+      el.textContent = error instanceof Error && error.cause === 'invalid-embed-key'
+        ? (zh ? '请使用包含有效嵌入 SK Key 的链接。' : 'Open an embed link with a valid SK Key.')
+        : (zh ? '此 Skill 无法打开，请确认嵌入已启用并允许当前网站。' : 'This Skill is unavailable on this website.')
+    })
+  } else void entry.run(desktop === undefined ? undefined : reportFailure)
 } catch (reason) {
   reportFailure(reason)
 }

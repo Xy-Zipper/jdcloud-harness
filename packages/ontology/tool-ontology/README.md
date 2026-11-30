@@ -45,11 +45,13 @@ Query and traversal pages default to 20 records and reject a `page_size` above 1
 
 Knowledge search gives the model `ontology-file-path` when Ontology provides it. The value is the original's location within the Project, such as `/Policies/Manual.pdf`. The citation ID still links the answer to the original.
 
+Published type discovery includes enabled inference rules when configured. Record `inferredTypes` carry inferred type ids and labels together with the matching rules. Each query reads a single Object Type. To check inferred membership, discover and query the relevant source types.
+
 ### Draft modeling
 
 Call `ontology_get_draft` with the current management Project id, including for an unpublished Project. Draft reads preserve the declared relationship cardinality, including `many-to-many`. Reuse the returned definitions, data-source ids, and trusted executor keys. Send additions through `ontology_add_draft_resources` with that exact `project.updatedAt` as `expected_updated_at`. Nested definitions use the draft's camelCase fields. The Runtime rejects stale revisions and conflicting definitions without saving part of the batch. Read the draft again before retrying a conflict. Embedded modeling calls must match the Project transferred by the management page.
 
-Use `ontology_inspect_data_source` to discover actual resource names and field metadata through the Project gateway. Correct existing `resourceRef`, `primaryKey`, and Property `sourceField` values with `ontology_update_draft_bindings` and the latest draft revision. Business Property ids remain stable; they do not have to match physical field names. Runtime validates the addressed resources and mapped fields before atomically saving the batch, preserving relationships and releases.
+Use `ontology_inspect_data_source` to discover actual resource names and field metadata through the Project gateway. The optional `description` on a resource or field carries the source annotation, such as SQL Server's `MS_Description`. Correct existing `resourceRef`, `primaryKey`, and Property `sourceField` values with `ontology_update_draft_bindings` and the latest draft revision. Business Property ids remain stable; they do not have to match physical field names. Runtime validates the addressed resources and mapped fields before atomically saving the batch, preserving relationships and releases.
 
 When a Skill registry is present, the plugin contributes the packaged [`ontology-modeler`](assets/ontology-modeler/SKILL.md) skill for both user and model invocation. It guides attachment analysis, additive modeling, incomplete data-source mappings, and summaries of saved additions. Definitions remain drafts until the user validates and publishes them through the management application.
 

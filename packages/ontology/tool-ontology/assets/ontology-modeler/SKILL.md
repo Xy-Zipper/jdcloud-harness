@@ -32,6 +32,8 @@ description: 根据业务需求、文件、图片或文档，为当前 Ontology 
 
 仅使用草稿中真实存在的数据源 ID 和已确认的资源、源字段。没有数据源或映射依据时保留允许为空的草稿绑定，并明确汇总待配置项；不要虚构连接、资源或凭证。`resourceKind` 为 `table`、`collection`、`api` 或 `form`。
 
+「经理是员工」这类推导规则在工作台的「规则引擎」中维护。规则随本体发布后参与业务记录的类型推导。
+
 ## 修正已有绑定
 
 `Property.id` 是本体业务属性 ID，`Property.sourceField` 是数据库中的实际字段，二者可以不同。例如业务属性 `supplierName` 可以映射实际字段 `name`，不能因为名称相似就假设它们相同。`Object.resourceRef` 使用真实集合/表名；`Object.primaryKey` 使用物理主键字段，例如用户确认的 `_id`。必须有一个属性的 `sourceField` 对应该主键；缺失时先新增这个属性。

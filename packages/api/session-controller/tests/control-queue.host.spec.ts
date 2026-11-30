@@ -116,6 +116,19 @@ describe('Session control Inbox projection', () => {
     await iterator.return?.()
   })
 
+  it('withholds later Session updates from a stream opened before Ontology admission', async () => {
+    const { ctx, control, inbox } = await harness()
+    ctx.provide('ontologyAuthController', { currentScopeKey: async () => undefined } as never)
+    const abort = new AbortController()
+    const stream = control.control(abort.signal)[Symbol.asyncIterator]()
+    expect(await stream.next()).toMatchObject({ value: { type: 'baseline', value: { projections: {} } } })
+    const next = stream.next()
+    inbox.append('next-turn', message('private visitor turn'))
+    await new Promise<void>((resolve) => { setTimeout(resolve, 0) })
+    abort.abort()
+    expect((await next).done).toBe(true)
+  })
+
   it('derives queue replacements from the completed projection regardless of registration order', async () => {
     const ctx = new Context()
     ownedContexts.add(ctx)

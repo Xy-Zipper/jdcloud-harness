@@ -5,7 +5,7 @@ import { Button, MarkdownText, Modal, StateDot, markdownProseRuns, useClipboardC
 import type { PdfExcerptLocator } from '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client'
 import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
 import type { OntologyKnowledgeSource } from '@deepseek-ai/dsh-api-ontology-auth-controller/types'
-import { knowledgeRequest } from './knowledge-api.ts'
+import { knowledgeRequest, visitSourceRequest } from './knowledge-api.ts'
 import css from './Knowledge.module.css'
 
 type Localized = PropsLocale<'ontology.login'>
@@ -17,6 +17,7 @@ export interface KnowledgeSelection {
   readonly sources: readonly OntologyKnowledgeSource[]
   readonly index: number
   readonly answerText?: string | undefined
+  readonly visitorSessionId?: string | undefined
 }
 
 /** Open the native results tab, or its dialog in views without the application shell. */
@@ -46,17 +47,19 @@ export function KnowledgeCitation({ selection, onOpen, locatePage, t }: Localize
 }
 
 /** Open a verified document link with the same authorized preview as a fragment. */
-export function KnowledgeFileLink({ source, children, answerText, locatePage, t }: Localized & PreviewLocation & {
+export function KnowledgeFileLink({ source, children, answerText, locatePage, visitorSessionId, t }: Localized & PreviewLocation & {
   source: OntologyKnowledgeSource
   children: readonly ReactNode[]
   answerText?: string | undefined
+  visitorSessionId?: string | undefined
 }) {
   const [open, setOpen] = useState(false)
   return <>
     <button type="button" className={css.originalLink} aria-haspopup="dialog" onClick={() => { setOpen(true) }}>
       {children}
     </button>
-    {open && <SourcePreview source={source} answerText={answerText} locatePage={locatePage} close={() => { setOpen(false) }} t={t} />}
+    {open && <SourcePreview source={source} answerText={answerText} locatePage={locatePage}
+      visitorSessionId={visitorSessionId} close={() => { setOpen(false) }} t={t} />}
   </>
 }
 
@@ -118,6 +121,7 @@ export function KnowledgeResults({ selection, revision = 0, visible = true, loca
       })}
       {preview !== undefined && <SourcePreview key={preview.source.citationId} source={preview.source} answerText={preview.answerText}
         initialPage={preview.page} onLocated={onLocated} locatePage={locatePage}
+        visitorSessionId={selection.visitorSessionId}
         close={() => { setPreview(undefined) }} t={t} />}
     </section>
   )
@@ -251,12 +255,15 @@ async function originalLocation(
 }
 
 /** Open at the stored page and search the authorized original when the citation has no page. */
-function SourcePreview({ source, close, answerText, initialPage = source.page, onLocated, locatePage, t }: Localized & PreviewLocation & {
+function SourcePreview({
+  source, close, answerText, initialPage = source.page, onLocated, locatePage, visitorSessionId, t,
+}: Localized & PreviewLocation & {
   source: OntologyKnowledgeSource
   close: () => void
   answerText?: string | undefined
   initialPage?: number | undefined
   onLocated?: ((page: number) => void) | undefined
+  visitorSessionId?: string | undefined
 }) {
   const [file, setFile] = useState<{ url: string; page: number | undefined; locating: boolean }>()
   const [error, setError] = useState(false)
@@ -275,18 +282,19 @@ function SourcePreview({ source, close, answerText, initialPage = source.page, o
         controller.signal.throwIfAborted()
         const knownPage = initialPage ?? rememberedPdfPage(passageKey)
         // Resolve the stored page in parallel with the preview bytes before mounting the PDF frame.
-        const location = knownPage === undefined && originalPDF
+        const location = visitorSessionId === undefined && knownPage === undefined && originalPDF
           ? originalLocation(source, prose, AbortSignal.any([controller.signal, AbortSignal.timeout(3000)])).catch(() => undefined)
           : undefined
-        const response = await knowledgeRequest(
-          `files/${source.projectId}/${source.fileId}/${csv ? 'content' : 'preview'}`, controller.signal,
-        )
+        const response = await (visitorSessionId === undefined
+          ? knowledgeRequest(`files/${source.projectId}/${source.fileId}/${csv ? 'content' : 'preview'}`, controller.signal)
+          : visitSourceRequest(visitorSessionId, source.citationId, controller.signal))
         const data = await response.blob()
         const { page: storedPage, position } = await location ?? {}
         controller.signal.throwIfAborted()
         if (data.type.split(';', 1)[0] !== (csv ? 'text/csv' : 'application/pdf')) throw new Error('Unexpected preview media type')
         objectUrl = URL.createObjectURL(data)
-        const page = knownPage ?? storedPage
+        const visitorPage = Number(response.headers.get('x-ontology-source-page'))
+        const page = knownPage ?? storedPage ?? (Number.isSafeInteger(visitorPage) && visitorPage > 0 ? visitorPage : undefined)
         const locating = missingPage && page === undefined && locatePage !== undefined
         setFile({ url: objectUrl, page, locating })
         if (page !== undefined && missingPage) onLocated?.(page)
@@ -308,7 +316,7 @@ function SourcePreview({ source, close, answerText, initialPage = source.page, o
       controller.abort()
       if (objectUrl !== undefined) URL.revokeObjectURL(objectUrl)
     }
-  }, [source, csv, answerText, initialPage, attempt, locatePage, onLocated])
+  }, [source, csv, answerText, initialPage, attempt, locatePage, onLocated, visitorSessionId])
 
   // Use the citation destination in both the embedded viewer and the footer action.
   const destination = file === undefined ? '' : file.url + (file.page === undefined || csv ? '' : `#page=${String(file.page)}`)

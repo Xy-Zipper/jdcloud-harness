@@ -1,5 +1,5 @@
 - main "本体建模助手":
-  - strong: 本体建模助手
+  - heading "本体建模助手" [level=1]
   - text: 未发布项目
   - combobox "历史会话":
     - option "历史会话" [disabled] [selected]
