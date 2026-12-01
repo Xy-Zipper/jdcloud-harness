@@ -16,6 +16,12 @@ const modelsByKind = {
   malanshan: [SEEDANCE_MODEL],
 }
 
+/** A missing capability is off. Existing tasks resolve their original account separately. */
+function acceptsNewTasks(kind, row) {
+  return [true, 1, '1'].includes(row.enabled)
+    && (kind !== 'malanshan' || [true, 1, '1'].includes(row.supportsFaceGeneration))
+}
+
 /**
  * Allocate least-loaded accounts, randomizing ties, within one Host state directory.
  * @param config - Fixed tenant, private account table, and reader credential reference.
@@ -103,7 +109,7 @@ export function createProviderAccountPool(config, auth, keys, fetcher = fetch) {
       .map(async name => JSON.parse(await readFile(join(directory, name), 'utf8'))))
   }
   async function configured(kind, scenario, model) {
-    return (await accounts(kind)).some(row => [true, 1, '1'].includes(row.enabled) && row.scenarios.includes(scenario)
+    return (await accounts(kind)).some(row => acceptsNewTasks(kind, row) && row.scenarios.includes(scenario)
       && (model ? row.models.includes(model) : row.models.some(value => scenario === 'video' ? value.includes('seedance') : !value.includes('seedance'))))
   }
   /** Waiting happens outside the reservation lock so settlement can release account slots. */
@@ -131,7 +137,7 @@ export function createProviderAccountPool(config, auth, keys, fetcher = fetch) {
             : undefined
           const requiredAccountId = input.requiredAccountId ?? remakeAccount
           // 原始模型人像仅能在生成它的同一方舟账号下使用，不转到其他空闲账号。
-          const eligible = rows.filter(row => [true, 1, '1'].includes(row.enabled) && row.scenarios.includes(input.scenario) && row.models.includes(input.model)
+          const eligible = rows.filter(row => acceptsNewTasks(kind, row) && row.scenarios.includes(input.scenario) && row.models.includes(input.model)
             && (requiredAccountId === undefined || row._id === requiredAccountId))
           if (!eligible.length)
             throw failure(remakeAccount ? '当前复刻项目的方舟账号不支持所选模型，请换用该账号已开通的 Seedream 5 模型。'
@@ -199,13 +205,14 @@ export function createProviderAccountPool(config, auth, keys, fetcher = fetch) {
     configured,
     /** Report enabled models by service without disclosing account credentials. */
     async configuredModels(kind) {
-      const enabled = (await accounts(kind)).filter(row => [true, 1, '1'].includes(row.enabled))
+      const enabled = (await accounts(kind)).filter(row => acceptsNewTasks(kind, row))
       const models = scenario => [...new Set(enabled.filter(row => row.scenarios.includes(scenario)).flatMap(row => row.models))]
       return { image: models('image'), video: models('video') }
     },
-    /** Pick the provider from enabled rows, independently of temporary account capacity. */
+    /** Keep standard generation as the default when both modes are available. */
     async videoProvider(model) {
-      return model === SEEDANCE_MODEL && await configured('malanshan', 'video', model) ? 'malanshan' : 'ark'
+      if (model !== SEEDANCE_MODEL || await configured('ark', 'video', model)) return 'ark'
+      return await configured('malanshan', 'video', model) ? 'malanshan' : 'ark'
     },
   }
 }

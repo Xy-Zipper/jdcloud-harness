@@ -150,7 +150,7 @@ async function setup() {
 it.each(['direct', 'wrapped'])('routes Seedance 2.5 to Malanshan and refreshes a %s receipt with the reserved Key', async (format) => {
     const f = await setup();
     const rows = [
-        { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', models: [SEEDANCE_MODELS[0].value],
+        { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', supportsFaceGeneration: 1, models: [SEEDANCE_MODELS[0].value],
             scenarios: ['video'], enabled: 1, maxConcurrent: 1, apiKey: 'Bearer mls-fixture' },
         { _id: '9'.repeat(24), accountCode: 'ARK-VIDEO', provider: 'ark', models: SEEDANCE_MODELS.slice(0, 2).map(model => model.value),
             scenarios: ['video'], enabled: 1, maxConcurrent: 2, apiKey: 'ark-fixture' },
@@ -194,25 +194,27 @@ it.each(['direct', 'wrapped'])('routes Seedance 2.5 to Malanshan and refreshes a
     const runtime = f.runtime(undefined, rows);
     try {
         rows[0].scenarios = ['image', 'video'];
-        expect((await runtime.run('config')).video).toMatchObject({ configured: true, providers: {}, availability: {
-            [SEEDANCE_MODELS[0].value]: { configured: false, message: expect.stringContaining('视频生成') },
+        expect((await runtime.run('config')).video).toMatchObject({ configured: true, providers: { [SEEDANCE_MODELS[0].value]: 'ark' }, availability: {
+            [SEEDANCE_MODELS[0].value]: { configured: true },
             [SEEDANCE_MODELS[1].value]: { configured: true },
             [SEEDANCE_MODELS[2].value]: { configured: false },
-        } });
-        await expect(runtime.run('video/tasks', batch)).rejects.toMatchObject({ code: 'accounts/malanshan-scenarios' });
+        }, availableProviders: { [SEEDANCE_MODELS[0].value]: ['ark'] } });
+        const human = { ...batch, expectedProvider: 'malanshan', selectedProvider: 'malanshan' };
+        await expect(runtime.run('video/tasks', human)).rejects.toMatchObject({ code: 'accounts/malanshan-scenarios' });
         rows[0].scenarios = ['video'];
-        expect((await runtime.run('config')).video.providers).toEqual({ [SEEDANCE_MODELS[0].value]: 'malanshan' });
-        await expect(runtime.run('video/tasks', { ...batch, expectedProvider: 'ark' })).rejects.toMatchObject({
+        expect((await runtime.run('config')).video.providers).toEqual({ [SEEDANCE_MODELS[0].value]: 'ark' });
+        await expect(runtime.run('video/tasks', { ...batch, expectedProvider: 'malanshan' })).rejects.toMatchObject({
             code: 'video/provider-changed', submissionState: 'not-submitted',
         });
-        expect(await runtime.run('video/tasks', { ...batch, expectedProvider: 'malanshan' })).toMatchObject({ provider: 'malanshan', id: malanshanTaskId, status: 'queued' });
+        expect(await runtime.run('video/tasks', human)).toMatchObject({ provider: 'malanshan', id: malanshanTaskId, status: 'queued' });
         expect(await runtime.run('video/tasks', batch)).toMatchObject({ id: malanshanTaskId });
-        expect(await runtime.run('video/tasks', { ...batch, requestId: 'full-malanshan' })).toMatchObject({ provider: 'malanshan', errorCode: 'accounts/busy' });
+        expect(await runtime.run('video/tasks', { ...human, requestId: 'full-malanshan' })).toMatchObject({ provider: 'malanshan', errorCode: 'accounts/busy' });
         const batchRow = f.records.get(f.batchId);
         const saved = decodeGenerationPrompt(batchRow.prompt);
         batchRow.prompt = encodeGenerationPrompt(saved.prompt, { ...saved.generation, model: SEEDANCE_MODELS[1].value });
         expect(await runtime.run('video/tasks', { ...batch, requestId: 'ark-20-new-task' })).toMatchObject({ provider: 'ark', id: 'ark-task' });
         rows[0].enabled = 0;
+        rows[0].supportsFaceGeneration = 0;
         expect((await runtime.run('config')).video.providers).toEqual({ [SEEDANCE_MODELS[0].value]: 'ark' });
         batchRow.prompt = encodeGenerationPrompt(saved.prompt, { ...saved.generation, model: SEEDANCE_MODELS[0].value });
         expect(await runtime.run('video/tasks', { ...batch, requestId: 'ark-25-new-task' })).toMatchObject({ provider: 'ark', id: 'ark-task' });
@@ -239,7 +241,7 @@ it.each([
     { status: 502, body: 'unexpected reply', errorCode: 'video/malanshan-response-unreadable', outcome: 'unknown', detail: '无法解析' },
 ])('reports Malanshan $status $detail as $outcome', async ({ status, body, errorCode, outcome, detail }) => {
     const f = await setup();
-    const config = { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', models: [SEEDANCE_MODELS[0].value],
+    const config = { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', supportsFaceGeneration: 1, models: [SEEDANCE_MODELS[0].value],
         scenarios: ['video'], enabled: 1, maxConcurrent: 1, apiKey: 'mls-fixture' };
     f.provider.mockImplementation(async (url) => url.includes('/api/file/previewImage/') ? originalImageBytes()
         : new Response(body, { status, headers: { 'X-Request-Id': 'fixture-trace' } }));
@@ -261,7 +263,7 @@ it.each([
 
 it.each([200, 400])('maps a Malanshan portrait rejection over HTTP %i to the submitted reference', async (status) => {
     const f = await setup();
-    const account = { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', models: [SEEDANCE_MODELS[0].value],
+    const account = { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', supportsFaceGeneration: 1, models: [SEEDANCE_MODELS[0].value],
         scenarios: ['video'], enabled: 1, maxConcurrent: 1, apiKey: 'mls-fixture' };
     const errorCode = 'InputImageSensitiveContentDetected.PrivacyInformation';
     const requestNumber = '0217955784819' + 'a'.repeat(39);
@@ -324,19 +326,60 @@ async function originalPictureFixture(poolRows, referenceIds = []) {
     return { ...f, runtime, image, material, request };
 }
 
-it.each([false, true])('keeps the original Ark account check on Malanshan with link expired: %s', async (expired) => {
-    const rows = [
-        { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', models: [SEEDANCE_MODELS[0].value],
+const malanshanWithArkImages = [
+        { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', supportsFaceGeneration: 1, models: [SEEDANCE_MODELS[0].value],
             scenarios: ['video'], enabled: 1, maxConcurrent: 1, apiKey: 'mls-fixture' },
         { _id: '9'.repeat(24), accountCode: 'ARK-IMAGE', provider: 'ark', models: ['doubao-seedream-5-0-pro-260628'],
             scenarios: ['image'], enabled: 1, maxConcurrent: 1, apiKey: 'ark-fixture' },
-    ];
-    const f = await originalPictureFixture(rows);
+];
+
+it.each([
+    { label: 'a live original URL', ageDays: 0 },
+    { label: 'an expired original URL', ageDays: 2 },
+    { label: 'an expired Ark trust window', ageDays: 32 },
+    { label: 'no Host image receipt' },
+])('submits the project preview URL to Malanshan with $label', async ({ ageDays }) => {
+    const f = await originalPictureFixture(malanshanWithArkImages);
     try {
-        if (expired) await setOriginalImageDates(f, 2, -24);
-        await expect(f.runtime.run('video/tasks', { ...f.input, batchId: f.batchId })).rejects.toMatchObject({
-            code: 'video/malanshan-original-image', submissionState: 'not-submitted',
-        });
+        // The low-code material stays confirmed when only the original Host receipt is missing.
+        if (ageDays === undefined) {
+            const directory = join(f.config.stateDirectory, 'images');
+            const [receipt] = (await readdir(directory)).filter(name => name.endsWith('.json'));
+            await rm(join(directory, receipt));
+        }
+        if (ageDays) await setOriginalImageDates(f, ageDays, -24);
+        const preview = `${f.config.platformURL}/api/file/previewImage/${f.config.tenantId}/${f.image.fileId}`;
+        f.provider.mockClear();
+        const task = await f.runtime.run('video/tasks', { ...f.input, batchId: f.batchId, expectedProvider: 'malanshan' });
+        expect(task).toMatchObject({ status: 'queued', provider: 'malanshan', providerAccountRef: 'MLS-A' });
+        expect(f.provider.mock.calls.some(([url]) => url === originalImageUrl)).toBe(false);
+        const [, previewInit] = f.provider.mock.calls.find(([url]) => url === preview);
+        expect(previewInit.headers).toBeUndefined();
+        const [, init] = f.provider.mock.calls.find(([url, init]) => url.startsWith('https://maas.mlsvcloud.com:8559/') && init.method === 'POST');
+        expect(init.headers.Authorization).toBe('Bearer mls-fixture');
+        expect(JSON.parse(init.body).content.filter(item => item.type === 'image_url')).toEqual([
+            { type: 'image_url', image_url: { url: preview }, role: 'reference_image' },
+        ]);
+        expect(f.counts().videoCalls).toBe(1);
+    } finally { await f.runtime.close(); }
+});
+
+it.each(['internal use', 'pending confirmation', 'unreadable preview'])('stops Malanshan submission before sending an image with %s', async (failure) => {
+    const f = await originalPictureFixture(malanshanWithArkImages);
+    try {
+        let error = '尚未确认使用范围';
+        if (failure === 'internal use') {
+            f.material.authorization = '仅内部参考';
+        } else if (failure === 'pending confirmation') {
+            const description = JSON.parse(f.material.sourceDescription);
+            description.generatedImage.confirmedAt = '';
+            f.material.sourceDescription = JSON.stringify(description);
+            error = '尚待人工确认';
+        } else {
+            f.provider.mockRejectedValueOnce(new Error('preview unavailable'));
+            error = '公开链接无法读取';
+        }
+        await expect(f.runtime.run('video/tasks', { ...f.input, batchId: f.batchId, expectedProvider: 'malanshan' })).rejects.toThrow(error);
         expect(f.counts().videoCalls).toBe(0);
     } finally { await f.runtime.close(); }
 });
@@ -484,17 +527,20 @@ async function setOriginalImageDates(fixture, ageDays, hoursUntilLinkExpiry) {
     const now = Date.now();
     const hour = 60 * 60 * 1000;
     receipt.result.source.generatedAt = new Date(now - ageDays * 24 * hour).toISOString();
-    receipt.result.source.originalUrlExpiresAt = new Date(now + hoursUntilLinkExpiry * hour).toISOString();
+    receipt.result.source.originalUrlExpiresAt = hoursUntilLinkExpiry === undefined
+        ? undefined : new Date(now + hoursUntilLinkExpiry * hour).toISOString();
     await writeFile(path, JSON.stringify(receipt));
 }
 
 it.each([
-    { mode: 'text-to-image', refs: [], ageDays: 2, model: 'doubao-seedance-2-0-fast-260128' },
-    { mode: 'image editing', refs: ['6'.repeat(24)], ageDays: 32, model: 'doubao-seedance-2-5-260628' },
-])('uses the bound low-code file for an expired $mode URL', async ({ refs, ageDays, model }) => {
+    { mode: 'recent text-to-image with an expired link', refs: [], ageDays: 2, linkHours: -24, model: 'doubao-seedance-2-0-fast-260128' },
+    { mode: 'text-to-image over 30 days old', refs: [], ageDays: 31, linkHours: -24, model: 'doubao-seedance-2-5-260628' },
+    { mode: 'text-to-image without a recorded link deadline', refs: [], ageDays: 2, model: 'doubao-seedance-2-5-260628' },
+    { mode: 'image editing with an expired link', refs: ['6'.repeat(24)], ageDays: 32, linkHours: -24, model: 'doubao-seedance-2-5-260628' },
+])('uses the bound low-code file for $mode', async ({ refs, ageDays, linkHours, model }) => {
     const f = await originalPictureFixture(undefined, refs);
     try {
-        await setOriginalImageDates(f, ageDays, -24);
+        await setOriginalImageDates(f, ageDays, linkHours);
         const batch = f.records.get(f.batchId);
         const saved = decodeGenerationPrompt(batch.prompt);
         batch.prompt = encodeGenerationPrompt(saved.prompt, { ...saved.generation, model });
@@ -529,19 +575,6 @@ it.each(['forbidden response', 'network failure'])('stops before generation for 
             code: 'video/reference-unreadable', submissionState: 'not-submitted', message: expect.stringContaining('低代码图片地址'),
         });
         expect(f.counts().videoCalls).toBe(0);
-    } finally { await f.runtime.close(); }
-});
-
-it('reports when the text-to-image trust window itself has expired', async () => {
-    const f = await originalPictureFixture();
-    try {
-        await setOriginalImageDates(f, 31, -24);
-        await expect(f.runtime.run('video/tasks', { ...f.input, batchId: f.batchId })).rejects.toMatchObject({
-            code: 'image/original-expired', submissionState: 'not-submitted',
-            message: expect.stringContaining('镜头1图（参考图1）的火山原图受信期已过期'),
-        });
-        expect(f.counts()).toMatchObject({ imageCalls: 1, videoCalls: 0 });
-        expect(f.auth.downloadFileAuthenticated).not.toHaveBeenCalled();
     } finally { await f.runtime.close(); }
 });
 
@@ -671,11 +704,59 @@ function addReferenceVideo(f, index, durationSeconds = 6) {
     return { relation, material, reference: { relationId, durationSeconds, name: 'reference-video.mp4', purpose: '跟随运镜' },
         url: `${f.config.platformURL}/api/file/dowloadFile/${f.config.tenantId}/${fileId}` };
 }
+it('reports both configured video modes and submits using the mode the user picked', async () => {
+    const f = await setup();
+    const model = SEEDANCE_MODELS[0].value;
+    const pool = [
+        malanshanWithArkImages[0],
+        { _id: '9'.repeat(24), accountCode: 'ARK-A', provider: 'ark', models: [model],
+            scenarios: ['video'], enabled: 1, maxConcurrent: 1, apiKey: 'ark-fixture' },
+    ];
+    const runtime = f.runtime(undefined, pool);
+    try {
+        const settings = await runtime.run('config');
+        expect(settings.video.availableProviders[model]).toEqual(['ark', 'malanshan']);
+        const input = { ...f.input, batchId: f.batchId };
+        await expect(runtime.run('video/tasks', { ...input, expectedProvider: 'malanshan', selectedProvider: 'ark' }))
+            .rejects.toMatchObject({ code: 'video/provider-changed', submissionState: 'not-submitted' });
+        const task = await runtime.run('video/tasks', { ...input, expectedProvider: 'ark', selectedProvider: 'ark' });
+        expect(task).toMatchObject({ provider: 'ark', providerAccountRef: 'ARK-A', status: 'queued' });
+        const calls = f.provider.mock.calls.filter(([url, init]) => url.includes('contents/generations/tasks') && init.method === 'POST');
+        expect(calls.map(([url]) => url)).toEqual(['https://ark.cn-beijing.volces.com/api/v3/contents/generations/tasks']);
+    } finally { await runtime.close(); }
+});
+
+it('reserves only MLS-1 for face generation and rejects a disabled capability or another model', async () => {
+    const f = await setup();
+    const model = SEEDANCE_MODELS[0].value;
+    const qualifying = { ...malanshanWithArkImages[0], accountCode: 'MLS-1', supportsFaceGeneration: '1' };
+    const unchecked = { ...qualifying, _id: '7'.repeat(24), accountCode: 'MLS-OTHER', supportsFaceGeneration: 0, maxConcurrent: 10, apiKey: 'other-fixture' };
+    const runtime = f.runtime(undefined, [unchecked, qualifying]);
+    try {
+        const input = { ...f.input, batchId: f.batchId, expectedProvider: 'malanshan', selectedProvider: 'malanshan' };
+        expect((await runtime.run('config')).video.availableProviders[model]).toEqual(['malanshan']);
+        expect(await runtime.run('video/tasks', input)).toMatchObject({ providerAccountRef: 'MLS-1', provider: 'malanshan', status: 'queued' });
+        await expect(runtime.run('video/tasks', { ...input, requestId: 'face-concurrent' })).resolves.toMatchObject({ errorCode: 'accounts/busy' });
+
+        delete qualifying.supportsFaceGeneration;
+        expect((await runtime.run('config')).video.availableProviders[model]).toEqual([]);
+        await expect(runtime.run('video/tasks', { ...input, requestId: 'face-disabled' }))
+            .rejects.toMatchObject({ code: 'video/provider-changed', submissionState: 'not-submitted' });
+
+        const batch = f.records.get(f.batchId);
+        const saved = decodeGenerationPrompt(batch.prompt);
+        batch.prompt = encodeGenerationPrompt(saved.prompt, { ...saved.generation, model: SEEDANCE_MODELS[1].value });
+        await expect(runtime.run('video/tasks', { ...input, requestId: 'face-wrong-model' }))
+            .rejects.toMatchObject({ message: expect.stringContaining('仅支持 Seedance 2.5'), submissionState: 'not-submitted' });
+        expect(f.counts().videoCalls).toBe(1);
+    } finally { await runtime.close(); }
+});
+
 it('passes selected videos to Ark in batch order and settles the input-video price', async () => {
     const f = await setup();
     const model = SEEDANCE_MODELS[0].value;
     const pool = [
-        { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', models: [model],
+        { _id: '8'.repeat(24), accountCode: 'MLS-A', provider: 'malanshan', supportsFaceGeneration: 1, models: [model],
             scenarios: ['video'], enabled: 1, maxConcurrent: 1, apiKey: 'mls-fixture' },
         { _id: '9'.repeat(24), accountCode: 'ARK-A', provider: 'ark', models: [model],
             scenarios: ['video'], enabled: 1, maxConcurrent: 1, apiKey: 'ark-fixture' },
@@ -699,10 +780,12 @@ it('passes selected videos to Ark in batch order and settles the input-video pri
     const runtime = f.runtime(billing, pool);
     try {
         const settings = await runtime.run('config', f.input);
-        expect(settings.video.providers[model]).toBe('malanshan');
+        expect(settings.video.providers[model]).toBe('ark');
         expect(settings.video.referenceVideoAvailability[model]).toEqual({ configured: true });
         const input = { ...f.input, batchId: f.batchId };
         await expect(runtime.run('video/tasks', { ...input, expectedProvider: 'malanshan' })).rejects.toMatchObject({ code: 'video/provider-changed' });
+        await expect(runtime.run('video/tasks', { ...input, expectedProvider: 'malanshan', selectedProvider: 'malanshan' }))
+            .rejects.toMatchObject({ code: 'video/provider-changed', submissionState: 'not-submitted' });
         const task = await runtime.run('video/tasks', { ...input, expectedProvider: 'ark' });
         expect(task).toMatchObject({ provider: 'ark', status: 'queued', billingParameters: { inputVideoMode: 'present' } });
         const calls = f.provider.mock.calls.filter(([url, init]) => url.includes('contents/generations/tasks') && init.method === 'POST');
@@ -1220,7 +1303,7 @@ it.each([
         ? new Response(voiceBytes, { headers: { 'content-type': voiceMime } })
         : new Response(Buffer.from(png, 'base64'), { headers: { 'content-type': 'image/png' } }));
     const pool = provider === 'malanshan' ? [{
-        _id: '8'.repeat(24), accountCode: 'MLS-A', provider, models: [SEEDANCE_MODELS[0].value],
+        _id: '8'.repeat(24), accountCode: 'MLS-A', provider, supportsFaceGeneration: 1, models: [SEEDANCE_MODELS[0].value],
         scenarios: ['video'], enabled: 1, maxConcurrent: 1, apiKey: 'mls-fixture',
     }] : undefined;
     const runtime = f.runtime(undefined, pool);

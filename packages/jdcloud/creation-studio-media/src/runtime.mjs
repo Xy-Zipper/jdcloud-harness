@@ -220,12 +220,12 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
       }
     }
     const [ark, malanshan] = await Promise.all([readAccounts('ark'), readAccounts('malanshan')])
-    const seedance25Provider = malanshan.video.includes(SEEDANCE_MODEL) ? 'malanshan' : 'ark'
+    const seedance25Provider = !ark.video.includes(SEEDANCE_MODEL) && malanshan.video.includes(SEEDANCE_MODEL) ? 'malanshan' : 'ark'
     const availability = Object.fromEntries(SEEDANCE_MODELS.map(({ value, label }) => {
-      const state = value === SEEDANCE_MODEL && (malanshan.message || seedance25Provider === 'malanshan') ? malanshan : ark
+      const state = value === SEEDANCE_MODEL && seedance25Provider === 'malanshan' ? malanshan : ark
       const configured = state.video.includes(value)
       return [value, configured ? { configured } : {
-        configured, message: state.message || `账号池没有启用支持 ${label} 的视频账号。`,
+        configured, message: state.message || (value === SEEDANCE_MODEL && malanshan.message) || `账号池没有启用支持 ${label} 的视频账号。`,
       }]
     }))
     const image = { configured: SEEDREAM_MODELS.some(model => ark.image.includes(model)), model: defaultImageModel, models: SEEDREAM_MODELS }
@@ -236,7 +236,12 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
         configured: Object.values(availability).some(model => model.configured),
         model: SEEDANCE_MODEL,
         models: SEEDANCE_MODELS.map(model => model.value),
-        providers: malanshan.message ? {} : { [SEEDANCE_MODEL]: seedance25Provider },
+        providers: { [SEEDANCE_MODEL]: seedance25Provider },
+        // Report only the modes with enabled accounts for each model.
+        availableProviders: Object.fromEntries(SEEDANCE_MODELS.map(({ value }) => [value, [
+          ...(ark.video.includes(value) ? ['ark'] : []),
+          ...(malanshan.video.includes(value) ? ['malanshan'] : []),
+        ]])),
         availability,
         referenceVideoAvailability: Object.fromEntries(SEEDANCE_MODELS.map(({ value, label }) => [
           value, ark.video.includes(value) ? { configured: true }

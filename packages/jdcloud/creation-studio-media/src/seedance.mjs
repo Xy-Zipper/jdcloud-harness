@@ -144,7 +144,20 @@ function checkRemakeShotSelection(selection) {
 /** 生成核心由 Harness Host 调用；项目身份、确认链和原请求回执均在执行前核对。 */
 export function createSeedanceService(env, transport = fetch) {
 	const apiKey = env.ARK_API_KEY?.trim();
-	async function selectVideoProvider(model, expectedProvider, inputVideo = false) {
+	/** Check the quoted route and require an enabled account for a user's explicit choice. */
+	async function selectVideoProvider(model, { expectedProvider, selectedProvider }, inputVideo = false) {
+		if (selectedProvider !== undefined) {
+			if (selectedProvider === 'malanshan' && model !== SEEDANCE_MODEL)
+				throw new ApiError("真人视频生成仅支持 Seedance 2.5，请切换模型后重新确认。", 400, "video/provider-changed");
+			if (selectedProvider !== 'ark' && (selectedProvider !== 'malanshan' || inputVideo))
+				throw new ApiError("当前模型或参考素材不支持所选生成方式。", 400, "video/provider-changed");
+			const available = env.PROVIDER_ACCOUNTS
+				? await env.PROVIDER_ACCOUNTS.configured(selectedProvider, 'video', model)
+				: selectedProvider === 'ark' && Boolean(apiKey);
+			if (!available || (expectedProvider !== undefined && expectedProvider !== selectedProvider))
+				throw new ApiError("所选生成方式已不可用，请刷新账号状态后重新确认。", 409, "video/provider-changed");
+			return selectedProvider;
+		}
 		const provider = !inputVideo && env.PROVIDER_ACCOUNTS ? await env.PROVIDER_ACCOUNTS.videoProvider(model) : 'ark';
 		if (expectedProvider !== undefined && expectedProvider !== provider)
 			throw new ApiError("媒体账号池的供应商已变化，请重新核对报价后生成。", 409, "video/provider-changed");
@@ -264,8 +277,8 @@ export function createSeedanceService(env, transport = fetch) {
 			throw new ApiError(`${label}尚未确认使用范围。`);
 		return { relation, material };
 	}
-	/** Use a valid original URL or verify the authorized platform image before submitting its URL. */
-	async function referenceData(token, scope, { relationId, label }, download = true, purpose) {
+	/** Ark can use its original receipt. Malanshan receives the authorized project file's preview URL. */
+	async function referenceData(token, scope, { relationId, label }, { download = true, purpose, provider } = {}) {
 		const { relation, material } = await projectReference(token, scope, relationId, label, purpose);
 		if (generatedImagePending(material.sourceKind, material.sourceDescription)) throw new ApiError(`${label}尚待人工确认。`);
 		const source = Number(material.revision) === Number(relation.sourceRevision) ? material : parse(relation.usageSnapshot);
@@ -285,7 +298,7 @@ export function createSeedanceService(env, transport = fetch) {
 		].includes(source.mime)) throw new ApiError(`${label}的文件、版本或格式无效。`);
 		if (Number(source.width) > 0 && Number(source.height) > 0 && (source.width < 300 || source.width > 6e3 || source.height < 300 || source.height > 6e3 || source.width / source.height < .4 || source.width / source.height > 2.5)) throw new ApiError(`${label}的宽高须为300–6000像素，宽高比须为0.4–2.5。`);
 		if (!download) return source;
-		const original = env.ORIGINAL_IMAGE ? await env.ORIGINAL_IMAGE(scope, label, source, material._id) : null;
+		const original = provider === 'ark' && env.ORIGINAL_IMAGE ? await env.ORIGINAL_IMAGE(scope, label, source, material._id) : null;
 		if (original?.url) return original;
 		const url = `${platform}/api/file/previewImage/${tenant}/${source.fileId}`;
 		const fail = (message, code) => new ApiError(`${label}${message}，未提交视频。`, 400, code);
@@ -311,7 +324,7 @@ export function createSeedanceService(env, transport = fetch) {
 			}
 			if (!size) throw original ? unreadable() : fail("返回内容为空，请更换图片", "video/reference-unreadable");
 		} catch (cause) {
-			if (!original || cause instanceof ApiError) throw cause;
+			if (cause instanceof ApiError || (!original && provider !== 'malanshan')) throw cause;
 			throw Object.assign(unreadable(), { cause });
 		}
 		return { ...original, url };
@@ -561,7 +574,7 @@ export function createSeedanceService(env, transport = fetch) {
 		if (!id(remake.sourceRefId) || !Number.isFinite(remake.duration) || remake.duration < 4 || remake.duration > 30)
 			throw new ApiError("参考视频尚未保存，请从原拆解任务进入分镜。");
 		const { storyboard, model, resolution, details } = selection;
-		const provider = await selectVideoProvider(model.value, input.expectedProvider, !storyboard);
+		const provider = await selectVideoProvider(model.value, input, !storyboard);
 		if (remake.redoSelected === true) checkRemakeShotSelection(selection);
 		if (!storyboard && remake.duration > model.maxSeconds)
 			throw new ApiError(`${model.label} 最多支持 ${model.maxSeconds} 秒参考视频，请换模型或使用更短的原片。`, 400, "video/remake-model-duration");
@@ -607,8 +620,8 @@ export function createSeedanceService(env, transport = fetch) {
 		const images = [];
 		for (const [index, reference] of references.entries()) {
 			const label = imageReferenceLabels[index];
-			const image = await referenceData(token, input, { relationId: reference.relationId, label }, true, "分镜图");
-			if (selection.subjects[index].portrait && !image.providerAccountId)
+			const image = await referenceData(token, input, { relationId: reference.relationId, label }, { provider, purpose: "分镜图" });
+			if (provider === 'ark' && selection.subjects[index].portrait && !image.providerAccountId)
 				throw new ApiError(`请为${label}采用无参考图的 Seedream 文生图产物。`, 400, "video/remake-portrait-image");
 			images.push(image);
 		}
@@ -647,7 +660,7 @@ export function createSeedanceService(env, transport = fetch) {
 		if (!prompt.trim()) throw new ApiError("请填写本批次提示词。");
 		const selectedModel = seedanceModel(generation.model);
 		const videoReferences = generation.videoReferences ?? [];
-		const provider = await selectVideoProvider(selectedModel.value, input.expectedProvider, videoReferences.length > 0);
+		const provider = await selectVideoProvider(selectedModel.value, input, videoReferences.length > 0);
 		const global = plan.globalPrompt?.trim();
 		const body = global ? `全局风格限定词和约束提示词：\n${global}\n\n${prompt}` : prompt;
 		const fullPrompt = `${confirmedCopyRules}\n\n${body}`;
@@ -713,7 +726,7 @@ export function createSeedanceService(env, transport = fetch) {
 		for (const relationId of new Set(requiredPictures)) await referenceData(token, input, {
 			relationId,
 			label: batchLabels.get(relationId) ?? shotLabel(relationId) ?? `资产图${assets.findIndex(asset => asset.imageRefId === relationId) + 1}`
-		}, false);
+		}, { download: false });
 		const batchShots = allShots.filter((shot) => shot.videoBatchId === input.batchId);
 		const duration = batchShots.reduce((sum, shot) => sum + Number(shot.expectedSeconds), 0);
 		const audioReferences = generation.audioReferences ?? [];
@@ -738,7 +751,7 @@ export function createSeedanceService(env, transport = fetch) {
 		const urls = [];
 		const originalAccounts = new Set();
 		for (const [index, reference] of generation.references.entries()) {
-			const picture = await referenceData(token, input, { relationId: reference.relationId, label: imageReferenceLabels[index] });
+			const picture = await referenceData(token, input, { relationId: reference.relationId, label: imageReferenceLabels[index] }, { provider });
 			const { url } = picture;
 			if (picture.providerAccountId) originalAccounts.add(picture.providerAccountId);
 			urls.push(url);
@@ -790,8 +803,6 @@ export function createSeedanceService(env, transport = fetch) {
 		const { provider, request, duration, requiredAccountId, imageReferenceLabels, videoReferenceLabels, audioReferenceLabels, storyboardConfirmedAt, voiceSelection } = remake
 			? await prepareRemakeRequest(token, input, remake, selection)
 			: await prepareStoryboardRequest(token, input, project, plan);
-		if (provider === 'malanshan' && requiredAccountId)
-			throw new ApiError("本批含需要原方舟账号核验的 Seedream 文生图。请使用已开通该素材权限的方舟模型，或换用有权提交给马栏山的参考图。", 400, "video/malanshan-original-image");
 		const task = {
 			requestId: input.requestId,
 			tenantId: tenant,

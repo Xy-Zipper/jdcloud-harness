@@ -21,7 +21,7 @@ async function readReceipt(directory, name) {
 /**
  * Resolve the same uploaded file and the account required for text-to-image originals.
  * @param config - The owning Host state directory and tenant.
- * @returns A reader for an authorized material version in the original tenant and space. An expired URL is omitted so the caller can use the bound platform file. Text-to-image retains the generating account within the provider trust window.
+ * @returns A reader for an authorized material version in the original tenant and space. Expired or undated links use the bound platform file. Text-to-image retains the generating account.
  */
 export function createOriginalImageReader(config) {
   const images = join(config.stateDirectory, 'images')
@@ -90,18 +90,10 @@ export function createOriginalImageReader(config) {
     const url = new URL(original.originalUrl)
     if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.endsWith('.volces.com'))
       throw fail('原始图片链接无效，请核对原始生图任务。', 'image/original-invalid')
-    const generated = Date.parse(original.generatedAt)
-    const expires = Date.parse(original.originalUrlExpiresAt)
-    const now = Date.now()
-    if (!Number.isFinite(generated) || generated > now || !Number.isFinite(expires)) {
-      throw fail('的火山原图有效期无法核对，请查看原始生图任务。', 'image/original-invalid')
-    }
     const textToImage = original.referenceIds.length === 0
-    const trustExpiry = generated + 30 * 24 * 60 * 60 * 1000
-    if (textToImage && trustExpiry <= now)
-      throw fail('的火山原图受信期已过期，请返回分镜更换参考图或重新生图并确认。', 'image/original-expired')
+    // 链接日期只决定使用原图 URL 还是已入库地址，素材审核由视频供应商执行。
     return {
-      ...(expires > now && { url: original.originalUrl }),
+      ...(Date.parse(original.originalUrlExpiresAt) > Date.now() && { url: original.originalUrl }),
       ...(textToImage && { providerAccountId: task.providerAccountId }),
     }
   }
