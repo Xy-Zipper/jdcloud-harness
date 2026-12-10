@@ -28,6 +28,7 @@ interface FixtureOptions {
   readonly actionResponse?: unknown
   readonly modelingProjectId?: string
   readonly knowledgeResponse?: unknown
+  readonly hiddenObjectKey?: boolean
 }
 
 /** Mount the real tool and approval services with a Host-only Runtime request recorder. */
@@ -35,6 +36,7 @@ async function fixture(options: FixtureOptions = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   let invocationStatus = options.invocationStatus ?? 'prepared'
+  const primaryKey = options.hiddenObjectKey ? null : { id: 'property-order-id', label: '订单 ID', type: 'string', sourceField: '_id' }
   const requestAuthenticated = vi.fn(async (request: {
     readonly method: string
     readonly path: string
@@ -47,7 +49,7 @@ async function fixture(options: FixtureOptions = {}) {
       return {
         objects: [{
           id: 'object-order', label: '订单', description: '销售订单',
-          primaryKey: { id: 'property-order-id', label: '订单 ID', type: 'string', sourceField: '_id' },
+          primaryKey,
         }],
         rules: [{
           id: 'rule_order_document', label: '订单是业务单据', sourceTypeId: 'object-order', targetTypeId: 'object-document',
@@ -58,11 +60,11 @@ async function fixture(options: FixtureOptions = {}) {
     if (request.path === '/api/runtime/projects/project-sales/objects/object-order') {
       return {
         id: 'object-order', label: '订单', description: '销售订单',
-        primaryKey: { id: 'property-order-id', label: '订单 ID', type: 'string', sourceField: '_id' },
-        properties: [{
+        primaryKey,
+        properties: [...options.hiddenObjectKey ? [] : [{
           id: 'property-order-id', label: '订单 ID', description: '主键', type: 'string',
           sourceField: '_id', required: true,
-        }, {
+        }], {
           id: 'property-creator-time', label: '创建时间', description: '订单创建时间', type: 'number',
           sourceField: 'creatorTime', required: false,
         }],
@@ -90,6 +92,10 @@ async function fixture(options: FixtureOptions = {}) {
       }
     }
     if (request.path.endsWith('/query')) {
+      if (options.hiddenObjectKey) return {
+        records: [{ objectTypeId: 'object-order', primaryKey: null, properties: { 'property-customer': '张***司' } }],
+        page: 1, pageSize: 20, total: 1,
+      }
       return {
         records: [{
           objectTypeId: 'object-order', primaryKey: 'order-1', properties: { 'property-order-id': 'order-1' },
@@ -285,6 +291,19 @@ describe('Ontology tools', () => {
 
     expect(failure(result).error.info?.code).toBe('ONTOLOGY_RUNTIME_INVALID_RESPONSE')
     expect(JSON.stringify(result.content)).toContain('has no name')
+  })
+
+  it('returns masked object data even when the account cannot see the object key', async () => {
+    const { execute } = await fixture({ hiddenObjectKey: true })
+    expect(value(await execute('ontology_list_objects', { project_id: 'project-sales' }))).toMatchObject({
+      objects: [{ id: 'object-order', primaryKey: null }],
+    })
+    expect(value(await execute('ontology_describe_object', {
+      project_id: 'project-sales', object_type_id: 'object-order',
+    }))).toMatchObject({ primaryKey: null, properties: [{ id: 'property-creator-time' }] })
+    expect(value(await execute('ontology_query_objects', {
+      project_id: 'project-sales', object_type_id: 'object-order',
+    }))).toMatchObject({ records: [{ primaryKey: null, properties: { 'property-customer': '张***司' } }], total: 1 })
   })
 
   it('discovers published ids before querying and traversing records', async () => {

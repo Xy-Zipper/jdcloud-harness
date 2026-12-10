@@ -1,0 +1,8 @@
+version: 1
+scenario: ontology-skill-login
+profile: web
+composition: web-ontology-login
+recording: authored
+header:
+  class: published-skill-read
+  pin: true

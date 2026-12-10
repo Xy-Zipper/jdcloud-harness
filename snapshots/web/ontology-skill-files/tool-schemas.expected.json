@@ -1,0 +1,124 @@
+{
+  "initial": [
+    {
+      "name": "read_skill_attachment",
+      "description": "Read text from an uploaded text, CSV, DOCX, or text PDF in this conversation. Use offset to continue long documents.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Exact uploaded filename"
+          },
+          "offset": {
+            "type": "number",
+            "description": "Character offset, starting at zero"
+          }
+        },
+        "required": [
+          "name"
+        ]
+      }
+    },
+    {
+      "name": "save_skill_excel",
+      "description": "Save an Excel workbook in this Skill conversation and show a previewable, downloadable file card. Use only source values available in this conversation, retaining masked values. Cells are literal text, numbers, booleans, or blanks.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string",
+            "description": "A filename ending with .xlsx, without directories."
+          },
+          "headers": {
+            "type": "array",
+            "description": "Column headings in order, 1–64 columns.",
+            "items": {
+              "type": "string"
+            }
+          },
+          "rows": {
+            "type": "array",
+            "description": "Up to 1000 rows. Each row has the same number of cells as headers.",
+            "items": {
+              "type": "array",
+              "items": {}
+            }
+          }
+        },
+        "required": [
+          "filename",
+          "headers",
+          "rows"
+        ]
+      }
+    },
+    {
+      "name": "save_skill_file",
+      "description": "Save a downloadable file and show a preview card when the format is supported. Use source values available in this conversation, preserving masked values. Pass exactly one content field. Use save_skill_excel for spreadsheet rows.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "filename": {
+            "type": "string",
+            "description": "Filename with the requested extension, without directories."
+          },
+          "text": {
+            "type": "string",
+            "description": "UTF-8 content for CSV, Markdown, JSON, TXT, or another text format."
+          },
+          "bytes_base64": {
+            "type": "string",
+            "description": "Existing complete binary file bytes in Base64, up to 8 MiB decoded. Use actual bytes from a prior result."
+          },
+          "document": {
+            "type": "object",
+            "description": "Content for a real Word (.docx) or PDF file.",
+            "additionalProperties": false,
+            "properties": {
+              "title": {
+                "type": "string"
+              },
+              "paragraphs": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
+            },
+            "required": [
+              "paragraphs"
+            ]
+          },
+          "slides": {
+            "type": "array",
+            "description": "1–60 slides for a PowerPoint (.pptx) file, each with a title and up to six short bullets.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "bullets": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                }
+              },
+              "required": [
+                "title",
+                "bullets"
+              ]
+            }
+          }
+        },
+        "required": [
+          "filename"
+        ]
+      }
+    }
+  ],
+  "changes": []
+}

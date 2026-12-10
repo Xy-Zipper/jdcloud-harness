@@ -211,7 +211,7 @@ function ProjectSkills({ t, project }: Copy & { project: KnowledgeOption }) {
             </div>}
             {catalog !== undefined && <fieldset className={css.datasets} disabled={busy}>
               <legend>{t('knowledgeBases')}</legend>
-              <p>{t('knowledgeAllHint')}</p>
+              <p>{t('knowledgeScopeHint')}</p>
               {catalog.datasets.map(dataset => <label key={dataset.id} className={css.option}>
                 <input type="checkbox" checked={datasetIds.includes(dataset.id)} onChange={(event) => {
                   setDatasets(event.target.checked ? [...datasetIds, dataset.id] : datasetIds.filter(id => id !== dataset.id))

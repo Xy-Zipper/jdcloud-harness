@@ -29,7 +29,7 @@ function content(overrides: Partial<ContentProps> = {}) {
   const callbacks = {
     onOpen: vi.fn<ContentProps['onOpen']>(), onPinnedChange: vi.fn<ContentProps['onPinnedChange']>(),
     onDismiss: vi.fn<ContentProps['onDismiss']>(), browsePlugins: vi.fn<ContentProps['browsePlugins']>(),
-    createPlugin: vi.fn<ContentProps['createPlugin']>(),
+    createPlugin: vi.fn<NonNullable<ContentProps['createPlugin']>>(),
   }
   const props = {
     entries: [{ id: 'notes', label: 'Notes', pinned: true }, { id: 'tasks', label: 'Tasks', pinned: false }],

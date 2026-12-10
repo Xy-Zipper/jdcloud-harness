@@ -295,7 +295,7 @@ export interface WebScaffold {
   /** Send a browser-equivalent Host request with this scaffold's authenticated cookie. */
   hostFetch(path: string, init?: RequestInit): Promise<Response>
   /** Await a settled turn end: in-process turn/end, then the agent's idle flip (which follows the persistence flush). */
-  whenTurnSettled(timeoutMs?: number): Promise<SessionId>
+  whenTurnSettled(timeoutMs?: number, sessionId?: SessionId): Promise<SessionId>
   /**
    * Tear everything down; asserts the replay fixture was fully consumed first
    * (replay/refresh), unless booted with replayProvidersOnly (whose fixture
@@ -1020,14 +1020,15 @@ export async function launchWebScaffold(options: LaunchOptions = {}): Promise<We
     // Barrier stack: the in-process turn/end identifies the session, its
     // explicit flush makes the transcript durable, and the caller's browser
     // settled-poll comes last because host completion strictly precedes render.
-    whenTurnSettled(timeoutMs = mode === 'record' ? 180_000 : 30_000): Promise<SessionId> {
+    whenTurnSettled(timeoutMs = mode === 'record' ? 180_000 : 30_000, sessionId?: SessionId): Promise<SessionId> {
       return new Promise<SessionId>((resolveSettled, reject) => {
         const timer = setTimeout(() => {
           off()
           reject(new Error(`no turn/end within ${timeoutMs}ms`))
         }, timeoutMs)
         const off = ctx.on('session/event', (session: Session, event: SessionEvent) => {
-          if (event.type !== 'turn/end') return
+          // Sessions closing in another tab can still emit turn/end.
+          if (event.type !== 'turn/end' || sessionId !== undefined && session.id !== sessionId) return
           clearTimeout(timer)
           off()
           ctx.sessions.flush(session)
@@ -1255,7 +1256,8 @@ function stableSessionFixture(
   return stable
 }
 
-async function assertReplaySession(
+/** Compare an assembled session with its selected transcript and header snapshots. */
+export async function assertReplaySession(
   sessions: readonly Session[],
   fixturePath: string,
   mode: WebSnapshotMode,

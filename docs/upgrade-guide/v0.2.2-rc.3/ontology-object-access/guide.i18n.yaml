@@ -1,0 +1,16 @@
+# Bilingual-pair consistency record for guide.md (docs/i18n/README.md): per heading
+# section, a hash of its English and Chinese blocks outside code blocks and generated regions.
+# After editing either side, bring the other along and re-record with:
+#   pnpm run verify-translation-pairing --write docs/upgrade-guide/v0.2.2-rc.3/ontology-object-access/guide.md
+/:
+  en: 049f6e6412a333d4
+  zh: 01734c35e3c29d3d
+/ontology-object-permissions-in-conversations:
+  en: 8d86f770c84b6319
+  zh: 134cfb43272503dd
+/ontology-object-permissions-in-conversations/change:
+  en: 5fe654cc7cf41160
+  zh: 1fa9e149928e9df7
+/ontology-object-permissions-in-conversations/migration:
+  en: 4be99e577d1a22e3
+  zh: 28ab7e78e678ef2d

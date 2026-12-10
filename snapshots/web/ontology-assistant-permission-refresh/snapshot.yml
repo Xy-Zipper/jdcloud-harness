@@ -1,0 +1,8 @@
+version: 1
+scenario: ontology-assistant-permission-refresh
+profile: web
+composition: web-ontology-login
+recording: authored
+header:
+  class: assistant-permission-refresh
+  pin: true

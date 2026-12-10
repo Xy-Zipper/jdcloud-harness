@@ -1,0 +1,10 @@
+version: 1
+scenario: ontology-skill-excel
+profile: web
+composition: web-ontology-login
+recording: authored
+header:
+  class: published-skill-excel
+  pin: true
+workspace:
+  final: true

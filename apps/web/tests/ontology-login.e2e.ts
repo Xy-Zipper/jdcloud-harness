@@ -1,20 +1,26 @@
 // Keyless assembled-browser coverage for the optional Ontology login surface.
 import { once } from 'node:events'
-import { mkdir } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
+import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { dirname, join } from 'node:path'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createAssistantMessage, createToolResultMessage, createUserMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { strFromU8, unzipSync } from 'fflate'
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed, onTestFinished } from 'vitest'
 import {
   assertFixtureInventory,
+  assertReplaySession,
   captureStableAria,
   compareOrRefreshGolden,
+  fixtureUserPrompts,
   launchWebScaffold,
+  recordFixture,
+  selectedSessionFixture,
   watchConsole,
   webSnapshotMode,
   type WebScaffold,
@@ -26,6 +32,13 @@ import { startPrefixProxy } from './prefix-proxy.ts'
 const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/ontology-login', import.meta.url))
 const LOGIN_EXPECTED = join(SNAPSHOT_DIR, 'login.expected.md')
 const MODELING_EXPECTED = join(SNAPSHOT_DIR, 'modeling.expected.md')
+const SKILL_SIGN_IN_EXPECTED = join(SNAPSHOT_DIR, 'skill-sign-in.expected.md')
+const SKILL_REFRESH_SESSION = fileURLToPath(new URL('../../../snapshots/web/ontology-skill-permission-refresh/session.v4.jsonl', import.meta.url))
+const SKILL_LOGIN_REFRESH_SESSION = fileURLToPath(new URL('../../../snapshots/web/ontology-skill-login-refresh/session.v4.jsonl', import.meta.url))
+const SKILL_EXPORT_SESSION = fileURLToPath(new URL('../../../snapshots/web/ontology-skill-excel/session.v4.jsonl', import.meta.url))
+const SKILL_FILES_SESSION = fileURLToPath(new URL('../../../snapshots/web/ontology-skill-files/session.v4.jsonl', import.meta.url))
+const SKILL_LOGIN_SESSION = fileURLToPath(new URL('../../../snapshots/web/ontology-skill-login/session.v4.jsonl', import.meta.url))
+const ASSISTANT_REFRESH_SESSION = fileURLToPath(new URL('../../../snapshots/web/ontology-assistant-permission-refresh/session.v4.jsonl', import.meta.url))
 const ONTOLOGY_BUNDLE_PATCH = fileURLToPath(
   new URL('../../../packages/bundle/ontology-login/cordis.patch.yml', import.meta.url),
 )
@@ -38,6 +51,13 @@ const productName = environment.DSH_CLIENT_TITLE ?? 'LSY-Agent'
 const loginHeading = `登录 ${productName}`
 const firstEmbedKey = 'sk_' + 'A'.repeat(26)
 const secondEmbedKey = 'sk_' + 'B'.repeat(26)
+const skillLoginToken = 'fixture-orders-user-token'
+const skillPasswordToken = 'slt_' + '1'.repeat(64)
+const skillHandoffToken = 'slt_' + '2'.repeat(64)
+const skillLoginWindowMs = 7 * 24 * 60 * 60_000
+const skillPassword = 'fixture-orders-password'
+const skillKeyAuthorization = 'skill-key-revision.1'
+const skillAPIKey = 'osk_' + 'C'.repeat(26)
 const embedKeys = new Map([[firstEmbedKey, 'sek_first'], [secondEmbedKey, 'sek_second']])
 const citationSource = {
   projectId: 'project-unpublished', fileId: 'file-survey', fileName: '房产测量规范.pdf', mediaType: 'application/pdf',
@@ -73,6 +93,10 @@ interface OntologyServer {
   readonly requests: string[]
   readonly disableSkill: () => void
   readonly restrictSites: () => void
+  readonly changeObjectAuthorization: () => void
+  readonly changeSkillAuthorization: () => void
+  readonly changeSkillLoginAuthorization: () => void
+  readonly setSkillLoginClockOffset: (milliseconds: number) => void
 }
 
 /** Start deterministic Runtime authentication endpoints on an atomically allocated loopback port. */
@@ -80,10 +104,23 @@ async function startOntologyServer(): Promise<OntologyServer> {
   const requests: string[] = []
   let skillEnabled = true
   let restricted = false
+  let objectAuthorizationVersion = '1'
+  let embedAuthorization = skillKeyAuthorization
+  let skillLoginAuthorization = '1'
+  let skillLoginClockOffset = 0
+  const skillLoginExpiries = new Map<string, number>()
   const server = createServer((request, response) => {
     const url = new URL(request.url ?? '/', 'http://ontology.test')
     requests.push(`${request.method ?? 'GET'} ${url.pathname}`)
-    const identity = {
+    const member = String(request.headers.authorization).startsWith('Bearer access-member-')
+      || url.pathname === '/embed' && url.searchParams.has('member')
+    const identity = member ? {
+      userId: 'user-member',
+      username: 'member',
+      displayName: '县级经办',
+      accountType: 'member',
+      authorizationVersion: objectAuthorizationVersion,
+    } : {
       userId: 'user-alice',
       username: 'alice',
       displayName: 'Alice',
@@ -97,7 +134,81 @@ async function startOntologyServer(): Promise<OntologyServer> {
       </script>`)
       return
     }
-    if (url.pathname.startsWith('/api/runtime/skill-delivery/v1/skills/ks_shared/native-')) {
+    if (request.method === 'GET' && url.pathname === '/permission-requests') {
+      response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
+      response.end('<h1>权限工单</h1>')
+      return
+    }
+    const orderSkill = '/api/runtime/skill-delivery/v1/skills/ks_orders/native-'
+    if (url.pathname.startsWith(orderSkill)) {
+      if (request.headers.authorization !== 'Bearer service-fixture') { response.writeHead(401).end(); return }
+      const project = request.headers['x-ontology-login-project']
+      const token = request.headers['x-ontology-skill-session']
+      const embedKey = request.headers['x-ontology-embed-key']
+      const embedKeyId = request.headers['x-ontology-embed-key-id']
+      const apiKey = request.headers['x-ontology-skill-api-key']
+      if (project !== undefined && project !== 'project-sales') { response.writeHead(404).end(); return }
+      const standalone = request.headers['x-ontology-login-standalone'] === 'true'
+      const loginToken = standalone ? skillPasswordToken : skillHandoffToken
+      const now = Date.now() + skillLoginClockOffset
+      if (token !== undefined && (token !== loginToken || (skillLoginExpiries.get(token) ?? 0) <= now)) {
+        response.writeHead(401).end()
+        return
+      }
+      const embedded = embedKey === firstEmbedKey || embedKeyId === embedKeys.get(firstEmbedKey)
+      const loggedIn = project === 'project-sales' && token !== undefined
+      const account = loggedIn ? '登录用户' : '集成账号'
+      response.setHeader('content-type', 'application/json')
+      if (url.pathname.endsWith('native-login')) {
+        if (project !== 'project-sales' || request.method !== 'POST') { response.writeHead(403).end(); return }
+        let body = ''
+        request.setEncoding('utf8').on('data', (chunk) => { body += String(chunk) })
+        request.on('end', () => {
+          const input = JSON.parse(body) as Record<string, unknown>
+          const authorized = token !== undefined || (standalone ? input.username === 'buyer' && input.password === skillPassword
+            : input.token === skillLoginToken && skillLoginClockOffset < 15 * 60_000)
+          if (!authorized) { response.writeHead(401).end(); return }
+          const expiry = now + skillLoginWindowMs
+          skillLoginExpiries.set(loginToken, expiry)
+          response.end(JSON.stringify({ sessionToken: loginToken, expiresAt: new Date(expiry).toISOString() }))
+        })
+        return
+      }
+      if (url.pathname.endsWith('native-role')) {
+        response.end(JSON.stringify({ id: 'ks_orders', projectId: 'project-sales', name: '订单助手',
+          generation: project === undefined ? 'embed-orders' : 'login-orders', instructions: '你是订单查询助手。',
+          version: 1, allowedSites: [], knowledgeEnabled: false,
+          ...(embedded ? {
+            embedKeyId: embedKeys.get(firstEmbedKey),
+            keyAccess: { authorizationVersion: embedAuthorization, queryEnabled: true },
+          } : {}),
+          ...(loggedIn ? { identity: { userId: standalone ? 'buyer' : account, username: account, displayName: account,
+            accountType: 'member', authorizationVersion: skillLoginAuthorization } } : {}),
+        }))
+        return
+      }
+      if (!url.pathname.endsWith('native-object') || (!embedded && !loggedIn && apiKey !== skillAPIKey)) { response.writeHead(403).end(); return }
+      let body = ''
+      request.setEncoding('utf8').on('data', (chunk) => { body += String(chunk) })
+      request.on('end', () => {
+        const input = JSON.parse(body) as Record<string, unknown>
+        if (input.path !== '/api/runtime/projects/project-sales/objects/object-order/query'
+          || input.method !== 'POST' || input.version !== 1 || input.authorizationVersion !== (loggedIn ? skillLoginAuthorization : embedded ? embedAuthorization : skillKeyAuthorization)) {
+          response.writeHead(403).end(); return
+        }
+        const updated = loggedIn ? skillLoginAuthorization !== '1' : embedded && embedAuthorization !== skillKeyAuthorization
+        const title = account + (updated ? '新授权可见订单' : '可见订单')
+        response.end(JSON.stringify({ records: [{ objectTypeId: 'object-order', primaryKey: null, properties: { title } }],
+          page: 1, pageSize: 20, total: 1,
+          ...(updated ? { permissionNotice: { projectId: 'project-sales', objectId: 'object-order', objectLabel: '订单',
+            rowsRestricted: true, hiddenFields: false, canRequest: loggedIn, fields: [] } } : {}),
+        }))
+      })
+      return
+    }
+    const nativeSkill = /\/api\/runtime\/skill-delivery\/v1\/skills\/(ks_shared|ks_no-knowledge|ks_files)\/native-(role|search|source)$/u
+      .exec(url.pathname)
+    if (nativeSkill !== null) {
       if (request.headers.authorization !== 'Bearer service-fixture') { response.writeHead(401).end(); return }
       if (!skillEnabled) { response.writeHead(404).end(); return }
       const allowed = 'http://' + String(request.headers.host)
@@ -123,8 +234,10 @@ async function startOntologyServer(): Promise<OntologyServer> {
         return
       }
       response.setHeader('content-type', 'application/json')
-      response.end(JSON.stringify(url.pathname.endsWith('native-search') ? { sources: [citationSource] } : {
-        id: 'ks_shared', name: '出版资料问答', generation: 'enabled', instructions: '你是培训员场景，依据附件和知识库作答。',
+      const knowledgeEnabled = nativeSkill[1] === 'ks_shared'
+      response.end(JSON.stringify(url.pathname.endsWith('native-search') ? { sources: knowledgeEnabled ? [citationSource] : [] } : {
+        id: nativeSkill[1], projectId: 'project-unpublished', name: knowledgeEnabled ? '出版资料问答' : '附件助手', generation: 'enabled', knowledgeEnabled,
+        instructions: knowledgeEnabled ? '你是培训员场景，依据附件和知识库作答。' : '你是附件助手场景。',
         version: 1, allowedSites: restricted ? [String(request.headers.host)] : [], embedKeyId: verifiedId,
       }))
       return
@@ -160,7 +273,7 @@ async function startOntologyServer(): Promise<OntologyServer> {
             type: 'ontology/runtime-session', version: 1, nonce: runtime ? 'runtime-' + count : 'modeling-e2e',
             context: { projectId, projectName, mode: runtime ? 'runtime' : 'modeling' },
             session: {
-              accessToken: 'access-alice-' + count, accessTokenExpiresAt: '2026-11-12T12:15:00Z',
+              accessToken: '${member ? 'access-member-' : 'access-alice-'}' + count, accessTokenExpiresAt: '2026-11-12T12:15:00Z',
               refreshToken: 'refresh-alice-' + count, refreshTokenExpiresAt: '2026-12-12T12:00:00Z',
               user: ${JSON.stringify(identity)}
             }
@@ -186,6 +299,24 @@ async function startOntologyServer(): Promise<OntologyServer> {
       || url.pathname === '/api/runtime/projects/project-sales/draft')) {
       response.writeHead(200, { 'content-type': 'application/json' })
       response.end(JSON.stringify({ project: { id: url.pathname.split('/')[4] }, draft: {} }))
+      return
+    }
+    if (member && request.method === 'GET' && url.pathname === '/api/runtime/projects') {
+      response.setHeader('content-type', 'application/json')
+      response.end(JSON.stringify({ projects: [{ id: 'project-sales' }] }))
+      return
+    }
+    if (member && request.method === 'POST' && url.pathname === '/api/runtime/projects/project-sales/objects/object-order/query') {
+      response.setHeader('content-type', 'application/json')
+      const properties = objectAuthorizationVersion === '1' ? { county: 'A 县', phone: '***1234' } : { county: 'B 县' }
+      response.end(JSON.stringify({
+        records: [{ objectTypeId: 'object-order', primaryKey: null, properties }],
+        page: 1, pageSize: 20, total: 1,
+        permissionNotice: { projectId: 'project-sales', objectId: 'object-order', objectLabel: '安置订单',
+          rowsRestricted: true, hiddenFields: false, canRequest: true,
+          fields: objectAuthorizationVersion === '1' ? [{ id: 'phone', label: '手机号', level: 'masked' }] : [],
+        },
+      }))
       return
     }
     if ((request.method === 'GET' && url.pathname === publishedSkillPath)
@@ -239,7 +370,14 @@ async function startOntologyServer(): Promise<OntologyServer> {
   await once(server, 'listening')
   const address = server.address()
   if (address === null || typeof address === 'string') throw new Error('Ontology fixture server has no TCP address')
-  return { server, baseUrl: `http://127.0.0.1:${String(address.port)}`, requests, disableSkill: () => { skillEnabled = false }, restrictSites: () => { restricted = true } }
+  return {
+    server, baseUrl: `http://127.0.0.1:${String(address.port)}`, requests,
+    disableSkill: () => { skillEnabled = false }, restrictSites: () => { restricted = true },
+    changeObjectAuthorization: () => { objectAuthorizationVersion = '2' },
+    changeSkillAuthorization: () => { embedAuthorization = embedAuthorization === skillKeyAuthorization ? 'skill-key-revision.2' : skillKeyAuthorization },
+    changeSkillLoginAuthorization: () => { skillLoginAuthorization = skillLoginAuthorization === '1' ? '2' : '1' },
+    setSkillLoginClockOffset: (milliseconds) => { skillLoginClockOffset = milliseconds },
+  }
 }
 
 /** Restore one process environment key to its exact pre-suite presence and value. */
@@ -299,6 +437,494 @@ describe('web e2e: Ontology login', () => {
     restoreEnvironment('FILE_ASSISTANT_SERVICE_TOKEN', originalServiceToken)
     if (failures.length > 0) throw new AggregateError(failures, 'Ontology Web fixture cleanup failed')
   })
+
+  it('queries the Skill project through SK Key, Login, and API entry credentials', async () => {
+    const visitor = await browser.newPage({ locale: ZH_BROWSER_LOCALE })
+    onTestFinished(() => visitor.close())
+    onTestFailed(() => saveFailureShot(visitor, 'ontology-skill-object-queries'))
+    const recorded = await selectedSessionFixture(SKILL_LOGIN_SESSION, MODE !== 'replay')
+    const question = existsSync(recorded) ? fixtureUserPrompts(await readFile(recorded, 'utf8'))[0]! : '查询已授权的销售订单'
+    const dispose = scaffold.ctx.on('llm/stream', async function* (options, next) {
+      const prompt = JSON.stringify(options.messages)
+      if (!prompt.includes(question)) { yield* next(); return }
+      expect(prompt).not.toContain(skillLoginToken)
+      expect(prompt).not.toContain(skillPasswordToken)
+      expect(prompt).not.toContain(skillHandoffToken)
+      expect(prompt).not.toContain(skillPassword)
+      expect(prompt).not.toContain(skillAPIKey)
+      const tools = options.tools?.map(tool => tool.name) ?? []
+      expect(tools).toContain('ontology_query_objects')
+      expect(tools).not.toContain('ontology_execute_action')
+      expect(tools).not.toContain('ontology_search_knowledge')
+      const result = JSON.stringify(options.messages.filter(message => message.role === 'tool'))
+      if (!result.includes('可见订单')) {
+        const id = brandString<ToolCallId>('skill-orders-query')
+        const name = 'ontology_query_objects'
+        const args = JSON.stringify({ project_id: 'project-sales', object_type_id: 'object-order' })
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      const answer = result.includes('登录用户') ? '登录用户可见订单' : '集成账号可见订单'
+      const text = options.system?.includes('sourceIds') ? JSON.stringify({ answer, sourceIds: [] }) : answer
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }, { prepend: true })
+    onTestFinished(() => { dispose() })
+    const base = new URL('/api/ontology-skill/v1/skills/ks_orders/', scaffold.baseUrl)
+    const ask = async (answer: string) => {
+      const editor = visitor.locator('[data-composer-card] [contenteditable="true"]')
+      await editor.fill(question)
+      await editor.press('Enter')
+      await visitor.locator('[data-chat-flow]').getByText(answer, { exact: true }).waitFor()
+    }
+    const embed = new URL('embed', base)
+    embed.searchParams.set('keyId', embedKeys.get(firstEmbedKey)!)
+    embed.hash = new URLSearchParams({ sk: firstEmbedKey }).toString()
+    expect((await visitor.goto(embed.href))?.status()).toBe(200)
+    await ask('集成账号可见订单')
+    const login = new URL('login', base)
+    login.searchParams.set('projectId', 'project-other')
+    expect((await visitor.goto(login.href))?.status()).toBe(404)
+    login.searchParams.set('projectId', 'project-sales')
+    login.hash = new URLSearchParams({ token: 'expired-user-token' }).toString()
+    await visitor.goto(login.href)
+    await visitor.getByRole('alert').filter({ hasText: '请从接入系统重新登录' }).waitFor()
+    login.hash = new URLSearchParams({ token: skillLoginToken }).toString()
+    await visitor.goto(login.href)
+    await ask('登录用户可见订单')
+    expect(new URL(visitor.url()).hash).toBe('')
+    expect(await visitor.locator('[data-chat-flow]').getByText('集成账号可见订单', { exact: true }).count()).toBe(0)
+
+    const signIn = new URL('sign-in', base)
+    signIn.searchParams.set('projectId', 'project-sales')
+    const formPage = await visitor.goto(signIn.href)
+    expect(formPage?.status()).toBe(200)
+    expect(formPage?.headers()['content-security-policy']).toContain("frame-ancestors 'none'")
+    const form = visitor.getByRole('form', { name: '订单助手' })
+    await form.getByLabel('账号').fill('buyer')
+    await form.getByLabel('密码').fill('wrong-password')
+    await form.getByRole('button', { name: '登录', exact: true }).click()
+    await form.getByRole('alert').filter({ hasText: '账号或密码错误' }).waitFor()
+    await compareOrRefreshGolden(SKILL_SIGN_IN_EXPECTED, await captureStableAria(visitor, 'main', scaffold.workspaceCwd), MODE)
+    await form.getByLabel('密码').fill(skillPassword)
+    const startResponse = visitor.waitForResponse(response => response.url().endsWith('/visit/start') && response.status() === 200)
+    await form.getByRole('button', { name: '登录', exact: true }).click()
+    const start = await (await startResponse).text()
+    expect(start).not.toContain(skillPasswordToken)
+    expect(start).not.toContain(skillPassword)
+    const loginTurn = scaffold.whenTurnSettled()
+    await ask('登录用户可见订单')
+    const loginSessionId = await loginTurn
+    const loginSession = scaffold.ctx.agents.get(loginSessionId)?.session
+    if (loginSession === undefined) throw new Error('Login turn has no live Session to verify')
+    if (!existsSync(recorded) && MODE !== 'replay') await recordFixture(scaffold, loginSessionId, SKILL_LOGIN_SESSION)
+    await assertReplaySession([loginSession], await selectedSessionFixture(SKILL_LOGIN_SESSION),
+      MODE === 'record' ? 'refresh' : MODE, scaffold.baseUrl, scaffold.harnessHome)
+    expect(visitor.url()).toBe(signIn.href)
+    expect(await visitor.locator('[data-chat-flow]').getByText('集成账号可见订单', { exact: true }).count()).toBe(0)
+
+    const api = await fetch(new URL('/api/internal/file-assistant/answer', scaffold.baseUrl), {
+      method: 'POST', headers: { authorization: 'Bearer service-fixture', 'content-type': 'application/json' },
+      body: JSON.stringify({ question, inlineCitations: true, skillReadAccess: {
+        skillId: 'ks_orders', projectId: 'project-sales', version: 1, authorizationVersion: skillKeyAuthorization, apiKey: skillAPIKey,
+      } }),
+    })
+    expect(await api.json()).toEqual({ answer: '集成账号可见订单', sourceIds: [] })
+    expect(ontology.requests.filter(path => path.endsWith('/ks_orders/native-object'))).toHaveLength(4)
+  }, 60_000)
+
+  it.each(['sign-in', 'login'] as const)('renews the Skill %s session on use and reopens it without the source credential', async (entry) => {
+    const guest = await browser.newPage({ locale: ZH_BROWSER_LOCALE })
+    onTestFinished(async () => { ontology.setSkillLoginClockOffset(0); await guest.close() })
+    onTestFailed(() => saveFailureShot(guest, `ontology-skill-${entry}-renewal`))
+    const question = '检查 Skill 登录自动续期'
+    const answer = '已收到续期测试消息。'
+    const dispose = scaffold.ctx.on('llm/stream', async function* (options, next) {
+      const prompt = JSON.stringify(options.messages)
+      if (!prompt.includes(question)) { yield* next(); return }
+      expect(prompt).not.toContain(skillLoginToken)
+      expect(prompt).not.toContain(skillPasswordToken)
+      expect(prompt).not.toContain(skillHandoffToken)
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: answer } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }, { prepend: true })
+    onTestFinished(() => { dispose() })
+    const link = new URL(`/api/ontology-skill/v1/skills/ks_orders/${entry}?projectId=project-sales`, scaffold.baseUrl)
+    const entryUrl = entry === 'login' ? link.href + '#token=' + skillLoginToken : link.href
+    await guest.goto(entryUrl)
+    if (entry === 'sign-in') {
+      const form = guest.getByRole('form', { name: '订单助手' })
+      await form.getByLabel('账号').fill('buyer')
+      await form.getByLabel('密码').fill(skillPassword)
+      await form.getByRole('button', { name: '登录', exact: true }).click()
+    }
+    const editor = guest.locator('[data-composer-card] [contenteditable="true"]')
+    await editor.waitFor()
+    const loginCookie = async () => (await guest.context().cookies(link.href)).find(cookie => cookie.name.startsWith('dsh-skill-'))
+    const first = await loginCookie()
+    expect(first?.httpOnly).toBe(true)
+    expect(first?.expires).toBeGreaterThan((Date.now() + skillLoginWindowMs - 60_000) / 1000)
+    expect(await guest.evaluate(() => document.cookie)).not.toContain('dsh-skill-')
+    expect(guest.url()).toBe(link.href)
+
+    const afterSixDays = 6 * 24 * 60 * 60_000
+    ontology.setSkillLoginClockOffset(afterSixDays)
+    const renewPath = 'POST /api/runtime/skill-delivery/v1/skills/ks_orders/native-login'
+    const requests = () => ontology.requests.filter(request => request === renewPath).length
+    const before = requests()
+    // A browser reconnect checks identity but does not count as a new prompt.
+    const visit = await guest.locator('meta[name="ontology-skill-visit"]').getAttribute('content')
+    const refresh = await guest.request.post(new URL('/api/ontology-skill/v1/visit/refresh', scaffold.baseUrl).href,
+      { headers: { 'x-ontology-visit': visit! } })
+    expect(refresh.status()).toBe(200)
+    expect(requests()).toBe(before)
+    await editor.fill(question)
+    const renewal = guest.waitForResponse(async response => response.url().endsWith('/visit/rpc') && await response.headerValue('set-cookie') !== null)
+    await editor.press('Enter')
+    await renewal
+    await guest.getByText(answer, { exact: true }).waitFor()
+    await guest.locator('[data-turn-tail]').waitFor()
+    expect(requests()).toBe(before + 1)
+    expect((await loginCookie())?.expires).toBeGreaterThan(first!.expires + afterSixDays / 1000 - 60)
+
+    ontology.setSkillLoginClockOffset(8 * 24 * 60 * 60_000)
+    await guest.reload()
+    await guest.getByText(answer, { exact: true }).waitFor()
+    await editor.waitFor()
+    expect(guest.url()).toBe(link.href)
+  }, 60_000)
+
+  it('runs a published Skill without enabling knowledge search when its selection is empty', async () => {
+    const guest = await browser.newPage({ locale: ZH_BROWSER_LOCALE })
+    onTestFinished(() => guest.close())
+    onTestFailed(() => saveFailureShot(guest, 'ontology-skill-without-knowledge'))
+    const question = '附件助手，你能做什么？'
+    const answer = '我可以处理本次会话上传的附件。'
+    const calls: Array<{ tools: string[]; prompt: string }> = []
+    const dispose = scaffold.ctx.on('llm/stream', async function* (options, next) {
+      const prompt = JSON.stringify(options.messages.filter(message => message.role === 'system'))
+      if (!prompt.includes('你是附件助手场景')) { yield* next(); return }
+      calls.push({ tools: options.tools?.map(tool => tool.name) ?? [], prompt })
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: answer } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }, { prepend: true })
+    onTestFinished(() => { dispose() })
+    const link = new URL('/api/ontology-skill/v1/skills/ks_no-knowledge/embed', scaffold.baseUrl)
+    link.searchParams.set('keyId', embedKeys.get(firstEmbedKey)!)
+    link.hash = 'sk=' + firstEmbedKey
+    expect((await guest.goto(link.href))?.status()).toBe(200)
+    const editor = guest.locator('[data-composer-card] [contenteditable="true"]')
+    await editor.fill(question)
+    await editor.press('Enter')
+    await guest.locator('[data-chat-flow]').getByText(answer, { exact: true }).waitFor()
+    expect(calls).toHaveLength(1)
+    expect(calls[0]?.tools).toEqual(['read_skill_attachment', 'save_skill_excel', 'save_skill_file'])
+    expect(calls[0]?.prompt).not.toContain('ontology_search_knowledge')
+    expect(ontology.requests).not.toContain('POST /api/runtime/skill-delivery/v1/skills/ks_no-knowledge/native-search')
+  }, 60_000)
+
+  it.each(['iframe', 'Login', 'Token handoff'] as const)('changes a live Skill permission scope in %s and sends the new question without a transport error', async (channel) => {
+    const guest = await browser.newPage({ locale: ZH_BROWSER_LOCALE })
+    const isEmbed = channel === 'iframe'
+    const isHandoff = channel === 'Token handoff'
+    const fixture = isEmbed ? SKILL_REFRESH_SESSION : SKILL_LOGIN_REFRESH_SESSION
+    const account = isEmbed ? '集成账号' : '登录用户'
+    const changeAuthorization = isEmbed ? ontology.changeSkillAuthorization : ontology.changeSkillLoginAuthorization
+    const oldQuestion = '查询原授权订单'
+    const recorded = await selectedSessionFixture(fixture, MODE !== 'replay')
+    const newQuestion = existsSync(recorded) ? fixtureUserPrompts(await readFile(recorded, 'utf8')).at(-1)! : '按现在的权限查询订单'
+    const oldAnswer = '旧权限下的订单结果'
+    const newAnswer = '已按最新权限重新查询订单'
+    let newPrompts = 0
+    const dispose = scaffold.ctx.on('llm/stream', async function* (options, next) {
+      const prompt = JSON.stringify(options.messages)
+      if (!prompt.includes(oldQuestion) && !prompt.includes(newQuestion)) { yield* next(); return }
+      const fresh = prompt.includes(newQuestion)
+      if (fresh) {
+        expect(prompt).not.toContain(oldQuestion)
+        expect(prompt).not.toContain(oldAnswer)
+      }
+      if (!options.messages.some(message => message.role === 'tool')) {
+        if (fresh) newPrompts++
+        const id = brandString<ToolCallId>(fresh ? 'scope-after' : 'scope-before')
+        const name = 'ontology_query_objects'
+        const args = JSON.stringify({ project_id: 'project-sales', object_type_id: 'object-order' })
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      expect(JSON.stringify(options.messages.filter(message => message.role === 'tool'))).toContain(account + (fresh ? '新授权可见订单' : '可见订单'))
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: fresh ? newAnswer : oldAnswer } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }, { prepend: true })
+    let changed = false
+    try {
+      const url = new URL(`/api/ontology-skill/v1/skills/ks_orders/${isEmbed ? 'embed' : isHandoff ? 'login' : 'sign-in'}`, scaffold.baseUrl)
+      if (isEmbed) url.searchParams.set('keyId', embedKeys.get(firstEmbedKey)!)
+      else url.searchParams.set('projectId', 'project-sales')
+      const pageUrl = isEmbed ? ontology.baseUrl + '/skill-host?frame=' + encodeURIComponent(url.href) + '#sk=' + firstEmbedKey : url.href
+      const chat = isEmbed ? guest.frameLocator('iframe[title="公开 Skill"]') : guest
+      const readVisit = () => (isEmbed ? guest.frames().find(frame => frame.url().startsWith(url.href))! : guest)
+        .evaluate(() => (window as Window & { __ONTOLOGY_SKILL_VISIT__?: { sessionId: string } }).__ONTOLOGY_SKILL_VISIT__?.sessionId)
+      const editor = chat.locator('[data-composer-card] [contenteditable="true"]')
+      const failures: string[] = []
+      guest.on('response', (response) => {
+        if (new URL(response.url()).pathname.endsWith('/visit/rpc') && response.status() === 403) failures.push(response.url())
+      })
+      await guest.goto(isHandoff ? pageUrl + '#token=' + skillLoginToken : pageUrl)
+      if (!isEmbed && !isHandoff) {
+        const form = guest.getByRole('form', { name: '订单助手' })
+        await form.getByLabel('账号').fill('buyer')
+        await form.getByLabel('密码').fill(skillPassword)
+        await form.getByRole('button', { name: '登录', exact: true }).click()
+      }
+      await editor.fill(oldQuestion)
+      const oldSession = await readVisit()
+      const previousSettled = scaffold.whenTurnSettled()
+      await editor.press('Enter')
+      await Promise.all([previousSettled, chat.getByText(oldAnswer, { exact: true }).waitFor()])
+      changeAuthorization()
+      changed = true
+      await editor.fill(newQuestion)
+      const settled = scaffold.whenTurnSettled(20_000, oldSession === undefined ? undefined : brandString<SessionId>(oldSession))
+      await editor.press('Enter')
+      const [sessionId] = await Promise.all([settled, chat.getByText(newAnswer, { exact: true }).waitFor({ timeout: 12_000 })])
+      expect(await readVisit()).toBe(oldSession)
+      expect(guest.url()).toBe(pageUrl)
+      expect(await chat.getByText(oldAnswer, { exact: true }).count()).toBe(1)
+      expect(await chat.getByText(/transport failure.*HTTP 403/).count()).toBe(0)
+      const notice = chat.locator('[data-ontology-permission-notice]')
+      await notice.getByText(/当前仅可访问授权范围/).waitFor()
+      const rowLink = notice.getByRole('link', { name: '申请查看全部行' })
+      if (isEmbed) {
+        expect(await rowLink.count()).toBe(0)
+        await notice.getByText('使用个人账号登录后可提交权限申请。').waitFor()
+      } else {
+        expect(await rowLink.getAttribute('href')).toBe(scaffold.baseUrl + '/permission-requests?projectId=project-sales&objectId=object-order&kind=rows')
+      }
+      expect(failures).toEqual([])
+      expect(newPrompts).toBe(1)
+      expect(sessionId).toBe(await readVisit())
+      const session = scaffold.ctx.agents.get(sessionId)?.session
+      if (session === undefined) throw new Error('Refreshed Skill session did not stay open')
+      if (!isHandoff) {
+        if (MODE !== 'replay') await recordFixture(scaffold, sessionId, fixture)
+        await assertReplaySession([session], await selectedSessionFixture(fixture),
+          MODE === 'record' ? 'refresh' : MODE, scaffold.baseUrl, scaffold.harnessHome)
+      }
+      // A fresh document retains the Session and sees history from its current authorization.
+      await guest.reload()
+      await chat.getByText(newAnswer, { exact: true }).waitFor()
+      expect(await readVisit()).toBe(oldSession)
+      expect(await chat.getByText(oldAnswer, { exact: true }).count()).toBe(0)
+    } finally {
+      dispose()
+      await guest.close()
+      if (changed) changeAuthorization()
+    }
+  }, 60_000)
+
+  it('saves and previews Skill files while hiding unavailable tools', async () => {
+    const guest = await browser.newPage({ locale: ZH_BROWSER_LOCALE, viewport: { width: 1420, height: 920 } })
+    const other = await browser.newPage({ locale: ZH_BROWSER_LOCALE })
+    onTestFinished(async () => { await Promise.all([guest.close(), other.close()]) })
+    onTestFailed(() => saveFailureShot(guest, 'ontology-skill-excel'))
+    const recorded = await selectedSessionFixture(SKILL_EXPORT_SESSION, MODE !== 'replay')
+    const question = existsSync(recorded) ? fixtureUserPrompts(await readFile(recorded, 'utf8'))[0]! : '导出一条示例客户信息到 Excel'
+    const fileName = '客户清单.xlsx'
+    const finished = '已保存客户清单。'
+    const dispose = scaffold.ctx.on('llm/stream', async function* (options, next) {
+      if (!JSON.stringify(options.messages).includes(question)) { yield* next(); return }
+      const tools = options.tools?.map(tool => tool.name) ?? []
+      expect(tools).toEqual(expect.arrayContaining(['save_skill_excel', 'save_skill_file']))
+      for (const unavailable of ['pwsh', 'bash', 'write', 'present', 'plugin_manager']) expect(tools).not.toContain(unavailable)
+      const result = options.messages.find(message => message.role === 'tool')
+      if (result === undefined) {
+        const name = 'save_skill_excel'
+        const id = brandString<ToolCallId>('skill-excel-save')
+        const args = JSON.stringify({ filename: fileName, headers: ['客户名称', '订单数', '备注'], rows: [['客***司', 3, '=1+1']] })
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      expect(result.isError).toBe(false)
+      expect(JSON.stringify(result.content)).toContain(`exports/${fileName}`)
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: finished } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }, { prepend: true })
+    onTestFinished(() => { dispose() })
+    const link = (key: string): string => {
+      const url = new URL('/api/ontology-skill/v1/skills/ks_no-knowledge/embed', scaffold.baseUrl)
+      url.searchParams.set('keyId', embedKeys.get(key)!)
+      url.hash = 'sk=' + key
+      return url.href
+    }
+    await guest.goto(link(secondEmbedKey))
+    const input = guest.locator('[data-composer-card] [contenteditable="true"]')
+    await input.waitFor()
+    const toggle = guest.locator('[data-sidebar-right-expand]')
+    const guide = guest.locator('[data-sidebar-right-guide]')
+    await expect.poll(async () => await toggle.isVisible() || await guide.isVisible()).toBe(true)
+    if (await toggle.isVisible()) await toggle.click()
+    const addTab = guest.getByRole('button', { name: '新标签页', exact: true })
+    await expect.poll(async () => await guide.isVisible() || await addTab.isVisible()).toBe(true)
+    if (!(await guide.isVisible())) await addTab.click()
+    await guide.locator('[data-sidebar-right-guide-entry="files"]').waitFor()
+    expect(await guide.locator('[data-sidebar-right-guide-entry="terminal"]').count()).toBe(0)
+    expect(await guide.getByRole('button', { name: '更多工具', exact: true }).count()).toBe(0)
+
+    // Match the spreadsheet prompt's Session while previous Skill tabs are draining.
+    const activeSession = await guest.locator('[data-conversation-session]').last().getAttribute('data-conversation-session')
+    if (activeSession === null) throw new Error('Excel Skill has no active Session')
+    const settled = scaffold.whenTurnSettled(undefined, brandString<SessionId>(activeSession))
+    await input.fill(question)
+    await input.press('Enter')
+    const sessionId = await settled
+    const card = guest.locator('[data-presented-file]').filter({ hasText: fileName })
+    await card.waitFor()
+    await guest.getByText(finished, { exact: true }).waitFor()
+    await card.getByRole('button').click()
+    await guest.locator('[data-excel-preview] .luckysheet-sheets-item-name').getByText('Data', { exact: true }).waitFor()
+    await guest.locator('[data-excel-preview] canvas').first().waitFor({ state: 'visible' })
+    await card.getByRole('button').click({ button: 'right' })
+    const [download] = await Promise.all([
+      guest.waitForEvent('download'), guest.getByRole('menuitem', { name: '下载', exact: true }).click(),
+    ])
+    expect(download.suggestedFilename()).toBe(fileName)
+    const session = scaffold.ctx.agents.get(sessionId)?.session
+    if (session?.header.cwd === undefined) throw new Error('Skill export did not leave a workspace')
+    const saved = await readFile(join(session.header.cwd, 'exports', fileName))
+    expect(await readFile(await download.path())).toEqual(saved)
+    expect((await readdir(session.header.cwd, { recursive: true })).map(path => path.replaceAll('\\', '/')).sort())
+      .toEqual(['exports', `exports/${fileName}`])
+    const expectedDirectory = join(dirname(SKILL_EXPORT_SESSION), 'workspace.expected', 'exports')
+    const workbook = unzipSync(saved)
+    const expected = unzipSync(await readFile(join(expectedDirectory, fileName)))
+    expect(Object.keys(workbook).sort()).toEqual(Object.keys(expected).sort())
+    for (const part of Object.keys(expected)) {
+      // ZIP timestamps and the workbook's own creation clock vary by export.
+      if (part !== 'docProps/core.xml') expect(workbook[part], part).toEqual(expected[part])
+    }
+    const sheet = strFromU8(workbook['xl/worksheets/sheet1.xml']!)
+    const values = strFromU8(workbook['xl/sharedStrings.xml']!)
+    expect(values).toContain('客***司')
+    expect(values).toContain('=1+1')
+    expect(sheet).not.toContain('<f>')
+    expect(sheet).toContain('<v>3</v>')
+
+    // The regular file reader still requires this visit's Session and export path.
+    async function deniedRead(page: Page, path: string, method = 'workspaceFiles/readBytes'): Promise<boolean> {
+      return page.evaluate(async ({ sessionId, path, method }) => {
+        const host = window as Window & { __DSH_TRANSPORT__?: { fetch: typeof fetch } }
+        const response = await host.__DSH_TRANSPORT__!.fetch(new URL(`api/${method}`, document.baseURI), {
+          method: 'POST', body: JSON.stringify({ type: 'client-request', rpcId: 'skill-file-denial', method,
+            payload: { args: { workspaceFileScopeId: sessionId, path, ...(method === 'officeKit/render' ? { priority: 'foreground' } : { options: {} }) } } }),
+        })
+        return response.status === 200 && (await response.json()).result?.error?.code === 'remote-access/denied'
+      }, { sessionId, path, method })
+    }
+    expect(await deniedRead(guest, '../outside.xlsx')).toBe(true)
+    expect(await deniedRead(guest, '../outside.docx', 'officeKit/render')).toBe(true)
+    await other.goto(link(firstEmbedKey))
+    await other.locator('[data-composer-card] [contenteditable="true"]').waitFor()
+    expect(await deniedRead(other, `exports/${fileName}`)).toBe(true)
+
+    if (!existsSync(recorded) && MODE !== 'replay') await recordFixture(scaffold, sessionId, SKILL_EXPORT_SESSION)
+    await assertReplaySession([session], await selectedSessionFixture(SKILL_EXPORT_SESSION),
+      MODE === 'record' ? 'refresh' : MODE, scaffold.baseUrl, scaffold.harnessHome)
+    await guest.reload()
+    await card.getByRole('button').click()
+    await guest.locator('[data-excel-preview] canvas').first().waitFor({ state: 'visible' })
+  }, 75_000)
+
+  it('delivers files of different types in the same published Skill turn', async () => {
+    const guest = await browser.newPage({ locale: ZH_BROWSER_LOCALE, viewport: { width: 1420, height: 920 } })
+    onTestFinished(() => guest.close())
+    onTestFailed(() => saveFailureShot(guest, 'ontology-skill-files'))
+    const recorded = await selectedSessionFixture(SKILL_FILES_SESSION, MODE !== 'replay')
+    const question = existsSync(recorded) ? fixtureUserPrompts(await readFile(recorded, 'utf8'))[0]! : '把示例客户资料分别保存为 Markdown、Word 和 PowerPoint'
+    const markdownName = '客户摘要.md'
+    const wordName = '客户报告.docx'
+    const slideName = '客户简报.pptx'
+    const exports = [
+      { filename: markdownName, text: '# 客户摘要\n\n客***司有 3 条订单。\n' },
+      { filename: wordName, document: { title: '客户报告', paragraphs: ['客***司有 3 条订单。'] } },
+      { filename: slideName, slides: [{ title: '客户简报', bullets: ['客***司有 3 条订单。'] }] },
+    ]
+    const finished = '已生成三份客户资料。'
+    const dispose = scaffold.ctx.on('llm/stream', async function* (options, next) {
+      if (!JSON.stringify(options.messages).includes(question)) { yield* next(); return }
+      expect(options.tools?.map(tool => tool.name)).toContain('save_skill_file')
+      const results = options.messages.filter(message => message.role === 'tool')
+      if (results.length === 0) {
+        for (const [index, file] of exports.entries()) {
+          const id = brandString<ToolCallId>(`skill-file-${index + 1}`)
+          const name = 'save_skill_file'
+          const args = JSON.stringify(file)
+          yield { type: 'block-start', index, blockType: 'tool-call' }
+          yield { type: 'tool-call-delta', index, id, name, argumentsDelta: args }
+          yield { type: 'block-end', index, block: { type: 'tool-call', id, name, arguments: args } }
+        }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      expect(results.map(result => result.isError)).toEqual([false, false, false])
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: finished } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }, { prepend: true })
+    onTestFinished(() => { dispose() })
+
+    const url = new URL('/api/ontology-skill/v1/skills/ks_files/embed', scaffold.baseUrl)
+    url.searchParams.set('keyId', embedKeys.get(firstEmbedKey)!)
+    url.hash = 'sk=' + firstEmbedKey
+    await guest.goto(url.href)
+    const input = guest.locator('[data-composer-card] [contenteditable="true"]')
+    const settled = scaffold.whenTurnSettled()
+    await input.fill(question)
+    await input.press('Enter')
+    const sessionId = await settled
+    const card = (name: string) => guest.locator('[data-presented-file]').filter({ hasText: name }).getByRole('button')
+    await guest.getByText(finished, { exact: true }).waitFor()
+    await card(markdownName).click()
+    await guest.locator('[data-sidebar-right-panel]').getByText('客***司有 3 条订单。', { exact: true }).waitFor()
+
+    const session = scaffold.ctx.agents.get(sessionId)?.session
+    if (session?.header.cwd === undefined) throw new Error('Skill export did not leave a workspace')
+    expect((await readdir(join(session.header.cwd, 'exports'))).sort()).toEqual(exports.map(file => file.filename).sort())
+    const expectedRoot = join(dirname(SKILL_FILES_SESSION), 'workspace.expected', 'exports')
+    expect(await readFile(join(session.header.cwd, 'exports', markdownName))).toEqual(await readFile(join(expectedRoot, markdownName)))
+    for (const [filename, part] of [[wordName, 'word/document.xml'], [slideName, 'ppt/slides/slide1.xml']] as const) {
+      const saved = await readFile(join(session.header.cwd, 'exports', filename))
+      const generated = unzipSync(saved)
+      const expected = unzipSync(await readFile(join(expectedRoot, filename)))
+      expect(Object.keys(generated).sort()).toEqual(Object.keys(expected).sort())
+      expect(generated[part]).toEqual(expected[part])
+      await card(filename).click()
+      await guest.locator('[data-pdf-preview] [data-pdf-page]').first().waitFor()
+      await card(filename).click({ button: 'right' })
+      const [download] = await Promise.all([
+        guest.waitForEvent('download'), guest.getByRole('menuitem', { name: '下载', exact: true }).click(),
+      ])
+      expect(download.suggestedFilename()).toBe(filename)
+      expect(await readFile(await download.path())).toEqual(saved)
+    }
+    if (!existsSync(recorded) && MODE !== 'replay') await recordFixture(scaffold, sessionId, SKILL_FILES_SESSION)
+    await assertReplaySession([session], await selectedSessionFixture(SKILL_FILES_SESSION),
+      MODE === 'record' ? 'refresh' : MODE, scaffold.baseUrl, scaffold.harnessHome)
+  }, 90_000)
 
   it('opens the native Harness conversation, restores keyed history and enforces the parent website', async () => {
     const guest = await browser.newPage({ locale: ZH_BROWSER_LOCALE, viewport: { width: 1420, height: 900 } })
@@ -420,6 +1046,35 @@ describe('web e2e: Ontology login', () => {
       expect(roles.length).toBeGreaterThanOrEqual(3)
       expect(received.at(-1)).toContain('附件校验内容')
       await frame.locator('[data-turn-tail]').waitFor()
+      await frame.getByRole('button', { name: '更多操作', exact: true }).click()
+      const [download] = await Promise.all([
+        guest.waitForEvent('download', { timeout: 12_000 }),
+        frame.getByRole('menuitem', { name: '下载 Session 日志', exact: true }).click(),
+      ])
+      const files = unzipSync(await readFile(await download.path()))
+      expect(download.suggestedFilename()).toBe(`dsh-session-${ownSession}.zip`)
+      expect(Object.keys(files)).toEqual(['conversation.md'])
+      const transcript = strFromU8(files['conversation.md']!)
+      expect(transcript).toContain('根据附件和知识库说明分户图用途')
+      expect(transcript).toContain('培训员答复')
+      expect(transcript).not.toContain('培训员场景')
+      expect(transcript).not.toContain('附件校验内容')
+      await frame.getByRole('dialog', { name: 'Session 导出已开始下载' }).getByRole('button', { name: '关闭', exact: true }).last().click()
+
+      const markdown = await framePage.evaluate(async (sessionId) => {
+        const url = new URL('api/session.markdown', document.baseURI)
+        url.searchParams.set('sessionId', sessionId)
+        return (await fetch(url)).text()
+      }, ownSession!)
+      expect(markdown).toBe(transcript)
+      const requestExport = (target: Page, sessionId: string) => skillFrame(target).evaluate(async (id) => {
+        const url = new URL('api/session.export', document.baseURI)
+        url.searchParams.set('sessionId', id)
+        return (await fetch(url)).status
+      }, sessionId)
+      expect(await requestExport(other, ownSession!)).toBe(403)
+      expect(await requestExport(other, secondSession!)).toBe(200)
+
       const newConversation = frame.getByRole('button', { name: '新建会话', exact: true }).last()
       await newConversation.waitFor()
       await mkdir(fileURLToPath(new URL('../../../.artifacts/', import.meta.url)), { recursive: true })
@@ -467,6 +1122,7 @@ describe('web e2e: Ontology login', () => {
       await frame.locator('[data-conversation-content] [contenteditable="true"]').waitFor()
       await frame.locator('[data-turn-tail]').waitFor({ state: 'hidden' })
       ontology.disableSkill()
+      expect(await requestExport(guest, ownSession!)).toBe(403)
       expect((await other.goto(frameUrl.href, { referer: ontology.baseUrl }))?.status()).toBe(404)
     } catch (error) {
       const frame = guest.frames().at(-1)
@@ -725,7 +1381,111 @@ describe('web e2e: Ontology login', () => {
     await frame.getByText('销售对话', { exact: true }).last().waitFor()
   }, 60_000)
 
+  it('automatically retries the authenticated assistant question under current permissions', async () => {
+    const scoped = await browser.newPage({ locale: ZH_BROWSER_LOCALE })
+    onTestFinished(() => scoped.close())
+    onTestFailed(() => saveFailureShot(scoped, 'web-e2e-ontology-object-permissions'))
+    const question = '请查一下安置订单'
+    const recorded = await selectedSessionFixture(ASSISTANT_REFRESH_SESSION, MODE !== 'replay')
+    const retryQuestion = existsSync(recorded) ? fixtureUserPrompts(await readFile(recorded, 'utf8')).at(-1)! : '请重新查询安置订单'
+    const answer = 'A 县可见一条订单，手机号为 ***1234。'
+    const refreshedAnswer = '当前可查到 B 县的一条安置订单。'
+    const path = '/api/runtime/projects/project-sales/objects/object-order/query'
+    let modelCalls = 0
+    const stopModel = scaffold.ctx.on('llm/stream', async function* (options, next) {
+      const messages = JSON.stringify(options.messages)
+      const retrying = messages.includes(retryQuestion)
+      if (!retrying && !messages.includes(question)) {
+        yield* next()
+        return
+      }
+      if (retrying) {
+        expect(messages).not.toContain(question)
+        expect(messages).not.toContain('***1234')
+        expect(messages).not.toContain('A 县')
+      }
+      if (++modelCalls % 2 === 1) {
+        const id = brandString<ToolCallId>(retrying ? 'call-refreshed-permission' : 'call-object-permission')
+        const name = 'ontology_query_objects'
+        const args = JSON.stringify({ project_id: 'project-sales', object_type_id: 'object-order' })
+        yield { type: 'block-start', index: 0, blockType: 'tool-call' }
+        yield { type: 'tool-call-delta', index: 0, id, name, argumentsDelta: args }
+        yield { type: 'block-end', index: 0, block: { type: 'tool-call', id, name, arguments: args } }
+        yield { type: 'finish', reason: { kind: 'tool-calls' } }
+        return
+      }
+      const result = JSON.stringify(options.messages.filter(message => message.role === 'tool'))
+      expect(result).toContain(retrying ? 'B 县' : 'A 县')
+      if (!retrying) expect(result).toContain('***1234')
+      yield { type: 'block-start', index: 0, blockType: 'text' }
+      yield { type: 'block-end', index: 0, block: { type: 'text', text: retrying ? refreshedAnswer : answer } }
+      yield { type: 'finish', reason: { kind: 'stop' } }
+    }, { prepend: true })
+    onTestFinished(() => { stopModel() })
+    await scoped.goto(`${ontology.baseUrl}/embed?mode=runtime&member=1&harness=${encodeURIComponent(scaffold.authenticatedUrl)}`)
+    const frame = scoped.frameLocator('iframe[title="智能助手"]')
+    await expect.poll(() => scoped.evaluate(() => Reflect.get(window, 'handoff'))).toMatchObject({ ok: true, projectId: 'project-sales' })
+    await frame.getByRole('button', { name: '添加工作区', exact: true }).click()
+    const picker = frame.getByRole('dialog', { name: '选择工作区目录' })
+    await picker.getByRole('button', { name: '新建文件夹' }).click()
+    await frame.getByLabel('文件夹名称').fill('对象权限验证')
+    await frame.getByRole('button', { name: '创建', exact: true }).click()
+    await picker.getByRole('button', { name: '打开', exact: true }).click()
+    await picker.waitFor({ state: 'hidden' })
+    const conversation = frame.locator('[data-conversation-session]').last()
+    const editor = conversation.locator('[contenteditable="true"]')
+    const initial = scaffold.whenTurnSettled()
+    await editor.fill(question)
+    await editor.press('Enter')
+    await initial
+    await frame.locator('[data-chat-flow]').getByText(answer, { exact: true }).waitFor()
+    await frame.locator('[data-turn-tail]').waitFor()
+    const notice = frame.locator('[data-ontology-permission-notice]')
+    const fieldLink = notice.getByRole('link', { name: '申请查看字段原值' })
+    expect(await fieldLink.getAttribute('href')).toBe(ontology.baseUrl + '/permission-requests?projectId=project-sales&objectId=object-order&kind=field&propertyId=phone')
+    expect(ontology.requests).toContain(`POST ${path}`)
+    ontology.changeObjectAuthorization()
+    const previousId = await conversation.getAttribute('data-conversation-session')
+    await editor.fill(retryQuestion)
+    const settled = scaffold.whenTurnSettled()
+    await editor.press('Enter')
+    const [sessionId] = await Promise.all([
+      settled, frame.locator('[data-chat-flow]').getByText(refreshedAnswer, { exact: true }).waitFor(),
+    ])
+    expect(await frame.getByText(/ontology\/authorization-changed|transport failure/).count()).toBe(0)
+    expect(await conversation.getAttribute('data-conversation-session')).toBe(previousId)
+    expect(sessionId).toBe(previousId)
+    await frame.locator('[data-chat-flow]').getByText(answer, { exact: true }).waitFor()
+    const workspace = scaffold.ctx.workspaceRegistry.list().find(item => item.title === '对象权限验证')
+    expect(workspace?.sessionIds).toEqual([previousId])
+    expect(ontology.requests.filter(request => request === `POST ${path}`)).toHaveLength(2)
+    expect(modelCalls).toBe(4)
+    const session = scaffold.ctx.agents.get(sessionId)?.session
+    if (session === undefined) throw new Error('The refreshed assistant Session is not available')
+    if (MODE !== 'replay') await recordFixture(scaffold, sessionId, ASSISTANT_REFRESH_SESSION)
+    await assertReplaySession([session], await selectedSessionFixture(ASSISTANT_REFRESH_SESSION),
+      MODE === 'record' ? 'refresh' : MODE, scaffold.baseUrl, scaffold.harnessHome)
+    await notice.last().getByRole('link', { name: '申请查看全部行' }).click()
+    await scoped.waitForURL(ontology.baseUrl + '/permission-requests?projectId=project-sales&objectId=object-order&kind=rows')
+  }, 60_000)
+
   it.skipIf(MODE === 'record')('keeps the fixture inventory closed', async () => {
-    await assertFixtureInventory(SNAPSHOT_DIR, ['login.expected.md', 'modeling.expected.md'])
+    await assertFixtureInventory(SNAPSHOT_DIR, ['login.expected.md', 'modeling.expected.md', 'skill-sign-in.expected.md'])
+    await assertFixtureInventory(dirname(ASSISTANT_REFRESH_SESSION), ['session.v4.jsonl', 'system-prompt.expected.md', 'tool-schemas.expected.json'])
+    await assertFixtureInventory(dirname(SKILL_LOGIN_SESSION), [
+      'session.v4.jsonl', 'system-prompt.expected.md', 'tool-schemas.expected.json',
+    ])
+    await assertFixtureInventory(dirname(SKILL_REFRESH_SESSION), [
+      'session.v4.jsonl', 'system-prompt.expected.md', 'tool-schemas.expected.json',
+    ])
+    await assertFixtureInventory(dirname(SKILL_LOGIN_REFRESH_SESSION), [
+      'session.v4.jsonl', 'system-prompt.expected.md', 'tool-schemas.expected.json',
+    ])
+    await assertFixtureInventory(dirname(SKILL_EXPORT_SESSION), [
+      'session.v4.jsonl', 'system-prompt.expected.md', 'tool-schemas.expected.json', 'workspace.expected',
+    ])
+    await assertFixtureInventory(dirname(SKILL_FILES_SESSION), [
+      'session.v4.jsonl', 'system-prompt.expected.md', 'tool-schemas.expected.json', 'workspace.expected',
+    ])
   })
 })

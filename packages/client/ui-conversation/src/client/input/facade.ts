@@ -862,6 +862,7 @@ export class SessionInputShell implements SessionInput {
     const core = this.core.state
     return {
       draft: this.projection.clipboardText,
+      ...(this.projection.quotes.length > 0 ? { hasQuotedText: true as const } : {}),
       attachmentIds: this.attachmentIds,
       draftRev: this.rev,
       phase: core.phase,

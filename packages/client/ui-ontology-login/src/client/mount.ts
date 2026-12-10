@@ -7,6 +7,7 @@ import type {} from '@deepseek-ai/dsh-api-ontology-auth-controller/remote'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
+import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-workspace/client'
 import type { PdfExcerptLocator } from '@deepseek-ai/dsh-client-ui-sidebar-documentpreview/client'
@@ -26,6 +27,7 @@ import { en, NS, zh } from './locales.ts'
 import { installModelingConversation } from './modeling.ts'
 import { installKnowledgeCitations } from './knowledge-turn.tsx'
 import { PublishedKnowledgeSkill } from './KnowledgeSkills.tsx'
+import { installPermissionNotices } from './permission-turn.tsx'
 import { installSkillNavigation, ontologySkillPanel } from './SkillNavigation.tsx'
 
 const AUTH_LOGIN_RECORD_PREFIX = 'ontology-auth-controller/login-'
@@ -38,6 +40,13 @@ interface RuntimeSessionMessage {
   readonly nonce: string
   readonly session: OntologyRuntimeSessionTransfer
   readonly context?: OntologyProjectContext
+}
+
+/** Match an authenticated browser view by account, project, and assistant mode. */
+function authenticatedViewScope(status: OntologyAuthStatus): string | undefined {
+  return status.authenticated
+    ? JSON.stringify([status.baseUrl, status.user.userId, status.context?.projectId, status.context?.mode])
+    : undefined
 }
 
 declare module '@deepseek-ai/dsh-client-ui-slots' {
@@ -205,20 +214,28 @@ export function installOntologyLoginUi(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en }), 'ui-ontology-login: dictionaries')
   // The document preview plugin loads its PDF worker only when a citation needs text lookup.
   const locatePage: PdfExcerptLocator = async (data, prose, signal, position) => ctx.get('pdfExcerptLocator')?.(data, prose, signal, position)
-  const visitor = (window as Window & { __ONTOLOGY_SKILL_VISIT__?: { sessionId: string; model: string } }).__ONTOLOGY_SKILL_VISIT__
+  const visitor = (window as Window & { __ONTOLOGY_SKILL_VISIT__?: {
+    readonly sessionId: string
+    readonly model: string
+  } }).__ONTOLOGY_SKILL_VISIT__
   if (visitor !== undefined) {
     // Let the normal AppFrame, Chat, native composer and workspace navigation own this page.
     installKnowledgeCitations(ctx, false, locatePage, true)
+    installPermissionNotices(ctx)
     ctx.effect(() => installOntologyBrand(ctx))
+    ctx.inject(['sidebarRightTabs'], (scope) => {
+      // A published conversation cannot open terminal tabs through the guide or a shortcut.
+      scope.effect(() => scope.sidebarRightTabs.registerAvailabilityFilter(kind => kind !== 'terminal'))
+    })
     ctx.slots.inject('conversation.input.model', () => ctx.slots.register({
       name: 'conversation.input.model', priority: -100,
       inject: () => ({ modelName: visitor.model }),
     }, ({ modelName }: { modelName: string }) => modelName))
     ctx.inject(['sessions'], (scope) => {
-      let opened = false
+      let opened: string | undefined
       const select = () => {
-        const id = scope.sessions.list.getSnapshot().ids.find(id => String(id) === visitor.sessionId)
-        if (!opened && id !== undefined) { opened = true; scope.uiWorkspace.openSession(id) }
+        const id = scope.sessions.list.getSnapshot().ids.find(id => id === visitor.sessionId)
+        if (id !== undefined && opened !== id) { opened = id; scope.uiWorkspace.openSession(id) }
       }
       scope.effect(() => scope.sessions.list.subscribe(select))
       select()
@@ -332,9 +349,7 @@ export function installOntologyLoginUi(ctx: ClientContext): void {
     if (!active) return
     skillProject.set(status.authenticated && status.context?.mode === 'runtime' ? status.context : undefined)
     // Replacing a token in the same scope preserves the workspace's saved conversation.
-    const nextScope = status.authenticated
-      ? JSON.stringify([status.baseUrl, status.user.userId, status.context?.projectId, status.context?.mode])
-      : undefined
+    const nextScope = authenticatedViewScope(status)
     if (resetSelection || (viewScope !== undefined && viewScope !== nextScope)) {
       const layout = ctx.get('layout')
       // The validated project scope changes while the same administrator continues editing Skills.
@@ -417,6 +432,7 @@ export function installOntologyLoginUi(ctx: ClientContext): void {
 
   ctx.effect(() => installOntologyBrand(ctx), 'ui-ontology-login: Ontology brand')
   installKnowledgeCitations(ctx, modeling, locatePage)
+  if (!modeling && knowledgeSkill === undefined) installPermissionNotices(ctx, parentOrigin)
   ctx.effect(() => {
     const offRecord = ctx.remote.$on('credentials/record-updated', (key) => {
       // Resource ownership grants share the controller namespace but do not

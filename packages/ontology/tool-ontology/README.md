@@ -47,6 +47,12 @@ Knowledge search gives the model `ontology-file-path` when Ontology provides it.
 
 Published type discovery includes enabled inference rules when configured. Record `inferredTypes` carry inferred type ids and labels together with the matching rules. Each query reads a single Object Type. To check inferred membership, discover and query the relevant source types.
 
+The Runtime determines visible object fields and rows for the calling account. Object summaries and details use `null` for a hidden `primaryKey`. Use a list query to read accessible rows without a visible key. Masked field values can be presented in answers. Filtering by an original value requires access to that value.
+
+Record queries, lookups and traversals preserve the Runtime's optional `permissionNotice` in the tool result. It describes restricted rows and field values without returning hidden fields or row predicates.
+
+The published Skill carrier reuses the Object discovery, query, and Link traversal definitions from `createOntologyReadTools()` with its own Project-bound read function.
+
 ### Draft modeling
 
 Call `ontology_get_draft` with the current management Project id, including for an unpublished Project. Draft reads preserve the declared relationship cardinality, including `many-to-many`. Reuse the returned definitions, data-source ids, and trusted executor keys. Send additions through `ontology_add_draft_resources` with that exact `project.updatedAt` as `expected_updated_at`. Nested definitions use the draft's camelCase fields. The Runtime rejects stale revisions and conflicting definitions without saving part of the batch. Read the draft again before retrying a conflict. Embedded modeling calls must match the Project transferred by the management page.

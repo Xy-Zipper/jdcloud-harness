@@ -1,0 +1,33 @@
+.notice {
+  box-sizing: border-box;
+  display: grid;
+  gap: 8px;
+  padding: 8px 12px;
+  border-inline-start: 2px solid var(--dsw-alias-label-tertiary);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  line-height: 20px;
+  overflow-wrap: anywhere;
+}
+
+.notice strong {
+  color: var(--dsw-alias-label-primary);
+  font-weight: 500;
+}
+
+.object {
+  display: grid;
+  gap: 4px;
+}
+
+.links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 16px;
+}
+
+.links a {
+  color: var(--dsw-alias-link);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}

@@ -34,14 +34,20 @@ try {
       gate.resolve()
     }).catch((error: unknown) => { gate.reject(error) })
   }
-  const visit = document.querySelector<HTMLMetaElement>('meta[name="ontology-skill-visit"]')?.content
+  const skillEntry = document.querySelector<HTMLMetaElement>('meta[name="ontology-skill-visit"]')
+  const visit = skillEntry?.content
   if (visit && desktop === undefined) {
-    void import('./skill-visit.ts').then(module => module.enterSkillVisit(visit)).then(() => entry.run()).catch((error: unknown) => {
+    const zh = navigator.language.startsWith('zh')
+    if (skillEntry?.dataset.login === 'true' && skillEntry.dataset.signIn !== 'true') {
+      el.textContent = zh ? '正在验证 Skill 的项目访问权限…' : 'Checking project access…'
+    }
+    void import('./skill-visit.ts').then(module => module.enterSkillVisit(el, visit)).then(() => entry.run()).catch((error: unknown) => {
       el.setAttribute('role', 'alert')
-      const zh = navigator.language.startsWith('zh')
       el.textContent = error instanceof Error && error.cause === 'invalid-embed-key'
         ? (zh ? '请使用包含有效嵌入 SK Key 的链接。' : 'Open an embed link with a valid SK Key.')
-        : (zh ? '此 Skill 无法打开，请确认嵌入已启用并允许当前网站。' : 'This Skill is unavailable on this website.')
+        : error instanceof Error && error.cause === 'invalid-skill-login'
+          ? (zh ? '请从接入系统重新登录，并确认账号有权访问此 Skill 所属项目。' : 'Sign in again from the integrating app and check your project access.')
+          : (zh ? '此 Skill 无法打开，请确认发布入口已启用并允许当前网站。' : 'This Skill is unavailable on this website.')
     })
   } else void entry.run(desktop === undefined ? undefined : reportFailure)
 } catch (reason) {

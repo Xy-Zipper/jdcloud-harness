@@ -37,6 +37,10 @@ An iframe URL with `ontologyEmbed=1` accepts a top-level `context: { projectId, 
 
 The full assistant accepts `mode: 'runtime'` in the same Project context and retains the full workspace interface. Each successful handoff acknowledges both the Project id and mode so the parent can confirm a project switch.
 
+After object permissions change, the full assistant checks the active account and accepts the next question in the same conversation. The model starts with fresh context for the updated permissions.
+
+When the Runtime reports row or field restrictions in an Object result, the conversation displays a notice below the answer. Signed-in visitors can open the Ontology workbench to request the visible field's original value or access to all rows. Shared-key Skill visits show the restriction and require an individual login to request access.
+
 The administrative Skills page follows the selected project in the Ontology workbench. In standalone Harness, the project picker opens one project's Skills. The publication panel includes API key management, request and response fields, and copyable JSON and SSE examples for the selected Skill.
 
 In the full assistant, a reply can cite results from the current or an earlier loaded turn in the same conversation. Inline markers such as `[R-0123456789]` and `[citationId:R-0123456789]` render as fragment buttons when their ID matches a recorded source. A verified document link or a quoted title with a matching document ID opens the authorized original preview. A source gets a fragment tag when the reply has no matching inline citation. Clicking a fragment opens its retrieval result in the right sidebar. The sidebar starts closed when a conversation opens or refreshes.

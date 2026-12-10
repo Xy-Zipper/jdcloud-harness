@@ -34,7 +34,7 @@ Open **More** beneath the left navigation entries, **More conversation views** a
 
 On Desktop, **Browse other plugins** and **Create your plugin** report `more_menu_item_click` before they act, with `action=browse_plugins` or `action=create_plugin` and the menu's `region`: `sidebar` for **More**, `conversation` for **More conversation views**, and `rightbar` for **More tools**. The menus report no exposure events. Without the analytics service, both actions behave the same and report nothing.
 
-The browse-plugins row appears only while the `pluginNavigation` service is present; the plugin starts without it. Its absence removes only browsing, not More buttons, unpinned sidebar entries, folded Views, or creation.
+The browse-plugins row appears only while the `pluginNavigation` service is present. Published Ontology Skill conversations retain folded navigation entries and omit the Creator action and this plugin's right-sidebar More menu.
 
 -----
 

@@ -306,6 +306,8 @@ export type ConsumeTokenGuard = ConsumeTokenRequest['guard']
 export interface InputState {
   /** Clipboard-text projection of the editor document (chips expanded to their clipboard form). */
   readonly draft: string
+  /** Whether the text projection includes a quote from a conversation. */
+  readonly hasQuotedText?: true
   /** Ordered runtime-only attachment ids; browser objects stay in ConversationController. */
   readonly attachmentIds: readonly DraftAttachmentId[]
   /** Monotonic editor revision (span CAS compares against this). */

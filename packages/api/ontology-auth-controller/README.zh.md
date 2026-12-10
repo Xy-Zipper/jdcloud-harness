@@ -50,6 +50,10 @@ kind: "package-reference"
 
 已认证的内嵌父页面可以通过 Client Remote 桥调用 `importSession()`，传入新签发的 Runtime Token 对。Host 通过 `/api/runtime/auth/current` 校验 Access Token，拒绝身份不一致的请求，并只替换当前 Browser Session 的 credential record。该方法只返回脱敏状态，不会向调用方返回任一种 Token。
 
+Host 为调用对象或动作 Runtime 接口的会话记录授权版本。版本变化后，后续提问沿用原会话，并从当前权限下重新查询。原账号可见已保存的聊天记录。
+
+已发布 Skill 通过 `readSkillObjects()` 发送只读请求，并附带所属项目、发布版本和授权版本。Ontology 服务校验接入凭证后应用密钥主体或登录账号的权限。`skillLogin()` 将账号密码或中转 Token 换成 Skill 登录会话，也可使用当前 Skill 会话凭证续期。
+
 导入的 Session 可以包含 `context: { projectId, projectName, mode: 'modeling' }`。Host 通过该 Project 的草稿接口校验访问权限，因此支持已授权但尚未发布的 Project，并在 Token 刷新后保留上下文。其归属键包含 Project id、部署地址与用户，从而按 Project 隔离对话历史、文件和 Workspace。每个存活 Agent 首次接收已接受 Prompt 前，准入流程会加载 `ontology-modeler`，并排入一条原生注入消息，其中包含选中的 Project 与规范化的 skill 指令；agent loop 会在下一次请求准入时记录它。
 
 完整助手通过 `mode: 'runtime'` 选择业务 Project。管理员通过草稿接口校验选择，支持未发布的 Project。成员通过已发布 Project 列表校验。工作区文件夹、对话和个人 Skill 归属于该 Project 的完整助手。每个已接受的 Prompt 都会排入该 Project 的 `ontology-project` 快照。切换 Project 后，运行中的对话只能使用所属 Project 的浏览器登录。查询默认使用选中的 Project。

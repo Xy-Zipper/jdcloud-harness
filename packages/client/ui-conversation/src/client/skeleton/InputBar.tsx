@@ -133,6 +133,9 @@ export const InputBar = memo(function InputBar({
   useEffect(() => {
     if (promptError === null) return
     const { error } = promptError
+    // The conversation's recovery control owns a prompt rejection that requests a fresh conversation.
+    if (promptError.op === 'send' && error.details != null && 'resolution' in error.details
+      && error.details.resolution === 'new-conversation') return
     if (error.code === 'session/writer-held') {
       showToast(t('error.sessionInUse'))
       return

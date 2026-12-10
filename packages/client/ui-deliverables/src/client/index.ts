@@ -51,6 +51,8 @@ export const inject = ['slots', 'locale', 'uiConversation', 'remote', 'remote.se
  */
 export function apply(ctx: ClientContext): void {
   const opener = new PresentedOpenController()
+  // Skill deliveries use the browser's file preview and download instead of Host desktop actions.
+  const readHost = Reflect.get(window, '__ONTOLOGY_SKILL_VISIT__') === undefined ? () => opener.loadHost() : () => Promise.resolve()
   const summaries = new ChangesSummaryStore()
   const diffs = new ChangesDiffStore()
   ctx.effect(() => () => Promise.all([opener.dispose(), summaries.dispose(), diffs.dispose()]))
@@ -72,7 +74,7 @@ export function apply(ctx: ClientContext): void {
         hooks: { changesDiff: diffs.state, presentedOpen: opener.state, presentedHost: opener.host, changesSummary: summaries.state,
           showCodeDiff: ctx.configForms.developerTools.enabled },
         loadChangesDiff: (sessionId, seq, index) => diffs.load(sessionId, seq, index),
-        reloadPresentedHost: () => opener.loadHost(),
+        reloadPresentedHost: readHost,
         loadChangesSummary: (sessionId, seq) => summaries.load(sessionId, seq),
         openPresented: (sessionId, seq, index, action, application) => opener.open(sessionId, seq, index, action, application),
         openChanged: (sessionId, seq, index, action, application) => opener.openChanged(sessionId, seq, index, action, application),

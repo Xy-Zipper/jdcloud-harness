@@ -51,7 +51,17 @@ User workspaces and account-managed Skills default to `$DSH_HOME/account-workspa
 
 The sidebar uses Ontology account controls at the top and More at the bottom. More opens Panel settings and, for Ontology administrators, the dedicated Skills page. The bundle disables the official account UI and its notifications.
 
-The published Skill iframe serves the standard Harness application with a native composer, attachments, and citations. It requires a valid SK Key and reopens the native conversations saved for that key. Each key has its own Workspace. The parent website and key are checked during the visit. The Agent uses the published role and its selected knowledge bases. The server API supports key-owned sessions, JSON answers, and SSE answer deltas. See [Knowledge Skill integration](../../../EXTERNAL_API.md#knowledge-skill-integration).
+The published Skill iframe serves the standard Harness application with a native composer, attachments, and citations. It requires a valid SK Key and reopens the native conversations saved for that key. Each key has its own Workspace. The parent website and key are checked during the visit. The Agent uses the published role and the attachment reader. The published release enables document search when it selects at least one knowledge base. The server API supports key-owned sessions, JSON answers, and SSE answer deltas. See [Knowledge Skill integration](../../../EXTERNAL_API.md#knowledge-skill-integration).
+
+In the published Skill, **Download session log** saves a ZIP containing `conversation.md`. **Copy Session as Markdown** copies the same transcript. The export is available for conversations owned by the active SK Key and contains user messages, replies, and attachment names.
+
+Published Skills can query Objects and Links from their bound Project. Each key uses its saved combination of departments, roles, and users. Token handoff and standalone password sign-in use the visitor's own permissions. The verified entry owns the conversations. Its current authorization version controls the history and data available to a new query.
+
+Password sign-in and token handoff restore an active login through a Skill-specific HttpOnly cookie. Opening the login or admitting a prompt renews its seven-day window. Background permission checks only validate the current session.
+
+When data permissions change, an authorized browser credential keeps its active Session. Subsequent answers use the current permission scope. Earlier results stay out of model context, and the Host only serves history pages and generated files for the current scope.
+
+In the published browser conversation, request Excel, Word, PDF, PowerPoint, or a text file such as CSV, Markdown and JSON. The Skill can also save existing binary content with its original extension. `save_skill_excel` creates a workbook from rows. `save_skill_file` saves text or binary contents and builds structured Word, PDF and PowerPoint documents. Each file is saved in the credential's workspace and appears under the reply. Click its card to preview formats supported by the browser, or right-click the card to download the original. Exports retain the values and masking returned by queries. The terminal and Creator entry points are hidden on published Skill pages.
 
 Opening an original resolves the citation against successful knowledge tool results in the requesting visitor's Session. Ontology checks the active release, embedding website, and indexed document mapping before returning the file.
 

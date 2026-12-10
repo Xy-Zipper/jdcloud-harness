@@ -19,14 +19,21 @@ export function installSkillDeliveryHttp(ctx: Context): void {
     kind: 'prefix', path: prefix, auth: 'embed',
     handler: (req, res) => bridgeFetchRequest(req, res, {
       requestBodyMode: () => 'buffered',
-      fetch: (request) => {
+      fetch: async (request) => {
         const url = new URL(request.url)
-        const id = /^\/api\/ontology-skill\/v1\/skills\/(ks_[a-zA-Z0-9-]{1,80})\/embed$/u.exec(url.pathname)?.[1]
+        const entry = /^\/api\/ontology-skill\/v1\/skills\/(ks_[a-zA-Z0-9-]{1,80})\/(embed|login|sign-in)$/u.exec(url.pathname)
         // The public key ID makes a switch between iframe URLs a full navigation.
         const linkKeyId = url.searchParams.get('keyId') ?? undefined
         const keyedLink = url.searchParams.size === 1 && linkKeyId !== undefined && /^sek_[a-zA-Z0-9-]{1,80}$/u.test(linkKeyId)
-        if (id !== undefined && (!url.search || keyedLink) && (request.method === 'GET' || request.method === 'HEAD')) {
-          return nativePage(request, id, linkKeyId)
+        const project = url.searchParams.get('projectId')
+        if (entry?.[1] !== undefined && (request.method === 'GET' || request.method === 'HEAD')) {
+          if (entry[2] === 'embed' && (!url.search || keyedLink)) {
+            return nativePage(request, entry[1], linkKeyId === undefined ? {} : { keyId: linkKeyId })
+          }
+          if (entry[2] !== 'embed' && url.searchParams.size === 1 && project !== null && /^[A-Za-z0-9._-]{1,128}$/u.test(project)) {
+            return nativePage(request, entry[1], { loginProject: project, passwordLogin: entry[2] === 'sign-in' })
+          }
+          return failure(400, 'invalid_skill_entry')
         }
         return deliver(ctx, request)
       },

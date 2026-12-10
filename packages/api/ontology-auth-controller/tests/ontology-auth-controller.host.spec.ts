@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { UserMessage } from '@deepseek-ai/dsh-llm'
+import { createSystemMessage, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { Session, type SessionId } from '@deepseek-ai/dsh-session'
 import { BrowserSessionService } from '../../../client/connection/src/browser-session.ts'
 import { credentialKey } from '../../../credentials/credentials/src/index.ts'
 import { MemoryCredentials } from '../../../credentials/credentials/tests/memory.ts'
@@ -35,6 +36,7 @@ interface RuntimeSession {
 /** Build a deterministic in-memory implementation of the four Runtime identity endpoints. */
 function runtimeServer() {
   let sequence = 0
+  let authorizationVersion = '1'
   const sessions = new Map<string, RuntimeSession>()
   const users = new Map<string, OntologyRuntimeIdentity>()
 
@@ -101,13 +103,16 @@ function runtimeServer() {
     if (session === undefined || !session.active || !session.accessValid) {
       return error(401, 'runtime_unauthenticated', '登录状态已失效')
     }
-    if (url.pathname.endsWith('/api/runtime/auth/current')) return Response.json(session.user)
+    if (url.pathname.endsWith('/api/runtime/auth/current')) return Response.json({ ...session.user, authorizationVersion })
     if (url.pathname.endsWith('/api/runtime/auth/logout')) {
       session.active = false
       return new Response(null, { status: 204 })
     }
     if (url.pathname.endsWith('/api/runtime/projects')) {
       return Response.json({ projects: [{ id: 'project-sales', name: 'Sales' }] })
+    }
+    if (url.pathname.endsWith('/projects/project-sales/objects/order/query')) {
+      return Response.json({ records: [], total: 0 })
     }
     if (url.pathname === '/api/runtime/projects/project-unpublished/draft'
       || url.pathname === '/api/runtime/projects/project-sales/draft') {
@@ -118,6 +123,9 @@ function runtimeServer() {
 
   return {
     fetcher,
+    setAuthorizationVersion(version: string) {
+      authorizationVersion = version
+    },
     transferFor(username: string) {
       return tokenBody(issue(identity(username)))
     },
@@ -397,6 +405,40 @@ describe('Ontology authentication controller', () => {
     expect(inject).toHaveBeenCalledTimes(2)
     const messages = inject.mock.calls.map(([message]) => ({ source: message.source, content: message.content }))
     expect(messages).toMatchSnapshot()
+  })
+
+  it('refreshes model context inside the same conversation after object permissions change', async () => {
+    const server = runtimeServer()
+    const { ctx, browserSession } = await boot(server.fetcher)
+    const request = browserRequest(browserCookie(browserSession))
+    const controller = ctx.ontologyAuthController
+    const sessionId = 'chat-data' as SessionId
+    const session = Session.create(sessionId)
+    session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('System instructions') }, { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Prior authorized business data' }] }),
+      { surfaceOp: 'append' })
+    const maintenance = async (job: (signal: AbortSignal) => Promise<void>) => job(AbortSignal.timeout(1000))
+    const agent = { id: sessionId, session, cancel: vi.fn(), runMaintenance: maintenance, whenIdle: () => Promise.resolve() }
+    ctx.provide('agents', { currentInitiator: () => agent, get: () => agent } as never)
+    ctx.provide('sessions', { get: () => session, flush: () => Promise.resolve(true) } as never)
+    await browserSession.run(request, () => controller.login({ username: 'bob', password: 'password123' }, AbortSignal.timeout(1_000)))
+    await browserSession.run(request, () => controller.claimOwned('session', sessionId))
+    await browserSession.run(request, () => controller.requestAuthenticated({
+      method: 'POST', path: '/api/runtime/projects/project-sales/objects/order/query', body: { page: 1, pageSize: 1 },
+    }, AbortSignal.timeout(1_000)))
+    const admit = (id: SessionId) => browserSession.run(request, () => ctx.waterfall('api-session/prompt-admission', {
+      sessionId: id, signal: AbortSignal.timeout(1_000),
+    }, () => Promise.resolve()))
+    await expect(admit(sessionId)).resolves.toBeUndefined()
+    server.setAuthorizationVersion('2')
+    await expect(admit(sessionId)).resolves.toBeUndefined()
+    expect(JSON.stringify(session.deriveMessages())).not.toContain('Prior authorized business data')
+    expect(JSON.stringify(session.deriveMessages())).toContain('System instructions')
+    expect(JSON.stringify(session.snapshotEvents())).toContain('Prior authorized business data')
+    expect(agent.cancel).toHaveBeenCalledTimes(1)
+    const checkpoint = session.seq
+    await expect(admit(sessionId)).resolves.toBeUndefined()
+    expect(session.seq).toBe(checkpoint)
   })
 
   it('keeps a creation with its original Project if the browser switches before ownership is saved', async () => {

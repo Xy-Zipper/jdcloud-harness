@@ -1,6 +1,7 @@
 /** Runtime response validation for Ontology model tools. */
 
 import { brandString } from '@deepseek-ai/dsh-brand'
+import { readOntologyPermissionNotice, type OntologyPermissionNotice } from '@deepseek-ai/dsh-api-ontology-auth-controller/types'
 import { snapshotJsonValue, type JsonValue } from '@deepseek-ai/dsh-util-values'
 import type {
   OntologyActionSummary,
@@ -24,6 +25,7 @@ export interface OntologyRecordPage {
   readonly page: number
   readonly pageSize: number
   readonly total: number
+  readonly permissionNotice?: OntologyPermissionNotice
 }
 
 /** One Link traversal page. */
@@ -56,7 +58,7 @@ export interface OntologyObjectDetail {
   readonly id: OntologyObjectTypeId
   readonly label: string
   readonly description: string
-  readonly primaryKey: OntologyPropertySummary
+  readonly primaryKey: OntologyPropertySummary | null
   readonly properties: readonly OntologyPropertyDetail[]
   readonly links: readonly OntologyLinkSummary[]
   readonly actions: readonly OntologyActionSummary[]
@@ -128,7 +130,7 @@ export function readObjectDetail(value: unknown): OntologyObjectDetail {
     id: objectTypeId(record['id'], 'Ontology Object id'),
     label: requireString(record['label'], 'Ontology Object label'),
     description: requireString(record['description'], 'Ontology Object description'),
-    primaryKey: readPropertySummary(record['primaryKey']),
+    primaryKey: record['primaryKey'] === null ? null : readPropertySummary(record['primaryKey']),
     properties: requireArray(record['properties'], 'Ontology Object properties').map(readPropertyDetail),
     links: requireArray(record['links'], 'Ontology Object links').map(readLink),
     actions: requireArray(record['actions'], 'Ontology Object actions').map(readAction),
@@ -155,11 +157,13 @@ export function readActionDetail(value: unknown): OntologyActionDefinition {
  */
 export function readRecordPage(value: unknown): OntologyRecordPage {
   const record = requireRecord(value, 'Ontology Object query')
+  const permissionNotice = readOntologyPermissionNotice(record['permissionNotice'])
   return {
     records: requireArray(record['records'], 'Ontology Object records').map(readObjectRecord),
     page: requireNonNegativeInteger(record['page'], 'Ontology query page', 1),
     pageSize: requireNonNegativeInteger(record['pageSize'], 'Ontology query page size', 1),
     total: requireNonNegativeInteger(record['total'], 'Ontology query total', 0),
+    ...(permissionNotice === undefined ? {} : { permissionNotice }),
   }
 }
 
@@ -168,9 +172,13 @@ export function readRecordPage(value: unknown): OntologyRecordPage {
  * @param value Untrusted Ontology Runtime response.
  * @returns The validated Object record.
  */
-export function readObjectGet(value: unknown): { readonly record: OntologyObjectRecord } {
+export function readObjectGet(value: unknown): {
+  readonly record: OntologyObjectRecord
+  readonly permissionNotice?: OntologyPermissionNotice
+} {
   const record = requireRecord(value, 'Ontology Object get')
-  return { record: readObjectRecord(record['record']) }
+  const permissionNotice = readOntologyPermissionNotice(record['permissionNotice'])
+  return { record: readObjectRecord(record['record']), ...(permissionNotice === undefined ? {} : { permissionNotice }) }
 }
 
 /**
@@ -180,6 +188,7 @@ export function readObjectGet(value: unknown): { readonly record: OntologyObject
  */
 export function readTraversal(value: unknown): OntologyTraversalPage {
   const record = requireRecord(value, 'Ontology Link traversal')
+  const permissionNotice = readOntologyPermissionNotice(record['permissionNotice'])
   const direction = record['direction']
   if (direction !== 'outgoing' && direction !== 'incoming') {
     throw new Error('Ontology Link direction is invalid')
@@ -192,6 +201,7 @@ export function readTraversal(value: unknown): OntologyTraversalPage {
     page: requireNonNegativeInteger(record['page'], 'Ontology traversal page', 1),
     pageSize: requireNonNegativeInteger(record['pageSize'], 'Ontology traversal page size', 1),
     total: requireNonNegativeInteger(record['total'], 'Ontology traversal total', 0),
+    ...(permissionNotice === undefined ? {} : { permissionNotice }),
   }
 }
 
@@ -269,7 +279,7 @@ function readObjectSummary(value: unknown): OntologyObjectSummary {
     id: objectTypeId(record['id'], 'Ontology Object id'),
     label: requireString(record['label'], 'Ontology Object label'),
     description: requireString(record['description'], 'Ontology Object description'),
-    primaryKey: readPropertySummary(record['primaryKey']),
+    primaryKey: record['primaryKey'] === null ? null : readPropertySummary(record['primaryKey']),
   }
 }
 

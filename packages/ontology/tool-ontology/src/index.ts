@@ -9,7 +9,7 @@ import { randomUUID } from 'node:crypto'
 import type {} from '@deepseek-ai/dsh-api-ontology-auth-controller'
 import type { OntologyAuthenticatedRequest } from '@deepseek-ai/dsh-api-ontology-auth-controller/types'
 import { HarnessError } from '@deepseek-ai/dsh-llm'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, type ToolDefinition } from '@deepseek-ai/dsh-tools'
 import { snapshotJsonValue, type JsonValue } from '@deepseek-ai/dsh-util-values'
 import {
   readActionDetail,
@@ -58,6 +58,136 @@ const PAGE = { type: 'number' as const, description: '1-based page number. Defau
 const PAGE_SIZE = { type: 'number' as const, description: 'Records per page from 1 through 100. Default 20.' }
 const APPROVAL_OBJECT_LIMIT = 10
 const APPROVAL_PRIMARY_KEY_LIMIT = 80
+
+/**
+ * Build the published Object and Link read tools for a server-authorized Runtime carrier.
+ * @param read - execute one read using the caller's project and data permissions.
+ * @returns Registry-ready discovery, query, and traversal definitions.
+ */
+export function createOntologyReadTools(
+  read: (request: OntologyAuthenticatedRequest, signal: AbortSignal) => Promise<unknown>,
+): [listObjects: ToolDefinition, describeObject: ToolDefinition, ...records: ToolDefinition[]] {
+  return [
+    defineTool({
+      name: 'ontology_list_objects',
+      description: 'List published Object Types and enabled inference rules in one authorized Ontology Project.',
+      parameters: { project_id: PROJECT_ID },
+      output: JSON_OUTPUT,
+      async execute(args, exec) {
+        return modelValue(readObjects(await read({
+          method: 'GET', path: projectPath(args.project_id, 'objects'),
+        }, exec.signal)))
+      },
+    }),
+
+    defineTool({
+      name: 'ontology_describe_object',
+      description: 'Read one published Object Type with Properties, Links, and authorized related Actions.',
+      parameters: {
+        project_id: PROJECT_ID,
+        object_type_id: OBJECT_TYPE_ID,
+      },
+      output: JSON_OUTPUT,
+      async execute(args, exec) {
+        return modelValue(readObjectDetail(await read({
+          method: 'GET', path: projectPath(args.project_id, 'objects', args.object_type_id),
+        }, exec.signal)))
+      },
+    }),
+
+    defineTool({
+      name: 'ontology_query_objects',
+      description: 'Query one published Object Type with bounded pagination and Property-id equality filters. Use the rules from ontology_list_objects to find source types for inferred membership. Record inferredTypes identify which rules matched.',
+      parameters: {
+        project_id: PROJECT_ID,
+        object_type_id: OBJECT_TYPE_ID,
+        page: PAGE,
+        page_size: PAGE_SIZE,
+        filters: {
+          type: 'array',
+          description: 'Optional equality filters using Property ids from ontology_describe_object.',
+          items: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              property_id: { type: 'string', required: true },
+              value: { type: 'json', required: true },
+            },
+          },
+        },
+      },
+      output: JSON_OUTPUT,
+      async execute(args, exec) {
+        const pagination = resolvePagination(args.page, args.page_size)
+        return modelValue(readRecordPage(await read({
+          method: 'POST',
+          path: projectPath(args.project_id, 'objects', args.object_type_id, 'query'),
+          body: {
+            ...pagination,
+            filters: (args.filters ?? []).map(filter => ({
+              propertyId: nonEmpty(filter.property_id, 'property_id'),
+              operator: 'eq',
+              value: filter.value,
+            })),
+          },
+        }, exec.signal)))
+      },
+    }),
+
+    defineTool({
+      name: 'ontology_get_object',
+      description: 'Get one published Object record by the Object Type primary key.',
+      parameters: {
+        project_id: PROJECT_ID,
+        object_type_id: OBJECT_TYPE_ID,
+        primary_key: { type: 'json', required: true, description: 'Primary-key value for the selected Object Type.' },
+      },
+      output: JSON_OUTPUT,
+      async execute(args, exec) {
+        return modelValue(readObjectGet(await read({
+          method: 'POST',
+          path: projectPath(args.project_id, 'objects', args.object_type_id, 'get'),
+          body: { primaryKey: args.primary_key },
+        }, exec.signal)))
+      },
+    }),
+
+    defineTool({
+      name: 'ontology_traverse_link',
+      description: 'Traverse one published Link from a source record in the outgoing or incoming direction.',
+      parameters: {
+        project_id: PROJECT_ID,
+        link_type_id: {
+          type: 'string', required: true,
+          description: 'Exact Link Type id returned by ontology_describe_object.',
+        },
+        direction: {
+          type: 'string', required: true, enum: ['outgoing', 'incoming'],
+          description: 'Direction relative to the Link source and target Object Types.',
+        },
+        source_primary_key: {
+          type: 'json', required: true,
+          description: 'Primary key of the root Object record for the selected direction.',
+        },
+        page: PAGE,
+        page_size: PAGE_SIZE,
+      },
+      output: JSON_OUTPUT,
+      async execute(args, exec) {
+        const pagination = resolvePagination(args.page, args.page_size)
+        return modelValue(readTraversal(await read({
+          method: 'POST',
+          path: projectPath(args.project_id, 'links', args.link_type_id, 'traverse'),
+          body: {
+            direction: args.direction,
+            sourcePrimaryKey: args.source_primary_key,
+            ...pagination,
+          },
+        }, exec.signal)))
+      },
+    }),
+  ]
+}
 
 /** Register the stable Ontology tool suite and its compact usage policy. */
 export function apply(ctx: Context): void {
@@ -108,32 +238,9 @@ export function apply(ctx: Context): void {
     },
   }))
 
-  ctx.tools.register(defineTool({
-    name: 'ontology_list_objects',
-    description: 'List published Object Types and enabled inference rules in one authorized Ontology Project.',
-    parameters: { project_id: PROJECT_ID },
-    output: JSON_OUTPUT,
-    async execute(args, exec) {
-      return modelValue(readObjects(await request(ctx, {
-        method: 'GET', path: projectPath(args.project_id, 'objects'),
-      }, exec.signal)))
-    },
-  }))
-
-  ctx.tools.register(defineTool({
-    name: 'ontology_describe_object',
-    description: 'Read one published Object Type with Properties, Links, and authorized related Actions.',
-    parameters: {
-      project_id: PROJECT_ID,
-      object_type_id: OBJECT_TYPE_ID,
-    },
-    output: JSON_OUTPUT,
-    async execute(args, exec) {
-      return modelValue(readObjectDetail(await request(ctx, {
-        method: 'GET', path: projectPath(args.project_id, 'objects', args.object_type_id),
-      }, exec.signal)))
-    },
-  }))
+  const [listObjects, describeObject, ...recordTools] = createOntologyReadTools((operation, signal) => request(ctx, operation, signal))
+  ctx.tools.register(listObjects)
+  ctx.tools.register(describeObject)
 
   ctx.tools.register(defineTool({
     name: 'ontology_describe_action',
@@ -158,97 +265,8 @@ export function apply(ctx: Context): void {
     },
   }))
 
-  ctx.tools.register(defineTool({
-    name: 'ontology_query_objects',
-    description: 'Query one published Object Type with bounded pagination and Property-id equality filters. Use the rules from ontology_list_objects to find source types for inferred membership. Record inferredTypes identify which rules matched.',
-    parameters: {
-      project_id: PROJECT_ID,
-      object_type_id: OBJECT_TYPE_ID,
-      page: PAGE,
-      page_size: PAGE_SIZE,
-      filters: {
-        type: 'array',
-        description: 'Optional equality filters using Property ids from ontology_describe_object.',
-        items: {
-          type: 'object',
-          additionalProperties: false,
-          properties: {
-            property_id: { type: 'string', required: true },
-            value: { type: 'json', required: true },
-          },
-        },
-      },
-    },
-    output: JSON_OUTPUT,
-    async execute(args, exec) {
-      const pagination = resolvePagination(args.page, args.page_size)
-      return modelValue(readRecordPage(await request(ctx, {
-        method: 'POST',
-        path: projectPath(args.project_id, 'objects', args.object_type_id, 'query'),
-        body: {
-          ...pagination,
-          filters: (args.filters ?? []).map(filter => ({
-            propertyId: nonEmpty(filter.property_id, 'property_id'),
-            operator: 'eq',
-            value: filter.value,
-          })),
-        },
-      }, exec.signal)))
-    },
-  }))
-
-  ctx.tools.register(defineTool({
-    name: 'ontology_get_object',
-    description: 'Get one published Object record by the Object Type primary key.',
-    parameters: {
-      project_id: PROJECT_ID,
-      object_type_id: OBJECT_TYPE_ID,
-      primary_key: { type: 'json', required: true, description: 'Primary-key value for the selected Object Type.' },
-    },
-    output: JSON_OUTPUT,
-    async execute(args, exec) {
-      return modelValue(readObjectGet(await request(ctx, {
-        method: 'POST',
-        path: projectPath(args.project_id, 'objects', args.object_type_id, 'get'),
-        body: { primaryKey: args.primary_key },
-      }, exec.signal)))
-    },
-  }))
-
-  ctx.tools.register(defineTool({
-    name: 'ontology_traverse_link',
-    description: 'Traverse one published Link from a source record in the outgoing or incoming direction.',
-    parameters: {
-      project_id: PROJECT_ID,
-      link_type_id: {
-        type: 'string', required: true,
-        description: 'Exact Link Type id returned by ontology_describe_object.',
-      },
-      direction: {
-        type: 'string', required: true, enum: ['outgoing', 'incoming'],
-        description: 'Direction relative to the Link source and target Object Types.',
-      },
-      source_primary_key: {
-        type: 'json', required: true,
-        description: 'Primary key of the root Object record for the selected direction.',
-      },
-      page: PAGE,
-      page_size: PAGE_SIZE,
-    },
-    output: JSON_OUTPUT,
-    async execute(args, exec) {
-      const pagination = resolvePagination(args.page, args.page_size)
-      return modelValue(readTraversal(await request(ctx, {
-        method: 'POST',
-        path: projectPath(args.project_id, 'links', args.link_type_id, 'traverse'),
-        body: {
-          direction: args.direction,
-          sourcePrimaryKey: args.source_primary_key,
-          ...pagination,
-        },
-      }, exec.signal)))
-    },
-  }))
+  // Preserve the workspace registration order when sharing the read tools with published Skills.
+  for (const tool of recordTools) ctx.tools.register(tool)
 
   ctx.tools.register(defineTool({
     name: 'ontology_prepare_action',

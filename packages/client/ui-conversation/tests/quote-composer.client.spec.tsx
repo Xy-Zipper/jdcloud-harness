@@ -44,8 +44,12 @@ describe('QuoteNode composer lifecycle', () => {
     const before = shell.draftSnapshot
     expect(shell.insertQuote(quote)).toBe(false)
     expect(shell.draftSnapshot).toBe(before)
+    expect(shell.state.getSnapshot().hasQuotedText).toBeUndefined()
     allowed = true
     expect(shell.insertQuote(quote)).toBe(true)
+    expect(shell.state.getSnapshot().hasQuotedText).toBe(true)
+    shell.setDraft('plain text')
+    expect(shell.state.getSnapshot().hasQuotedText).toBeUndefined()
   })
 
   it('renders quote text as a non-interactive container and keeps close accessible', () => {

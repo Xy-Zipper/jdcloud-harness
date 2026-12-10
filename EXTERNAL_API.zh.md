@@ -323,7 +323,13 @@ API 会转发模型提供方返回的流式字段，但不会生成或暴露隐�
 <a id="knowledge-skill-integration"></a>
 ## 知识 Skill 集成
 
-在 Ontology 工作台打开当前项目的「Skill 管理」。选择包含 `SKILL.md` 的文件夹和知识库，然后发布。知识库留空时查询该项目在所有可用知识库中的文件。保存草稿后再次发布即可应用修改。删除 Skill 会关闭它的发布入口，并删除 API Key 和 API 会话历史。
+在 Ontology 工作台打开当前项目的「Skill 管理」。选择包含 `SKILL.md` 的文件夹和允许检索的知识库，然后发布。知识库留空时关闭文档检索。保存草稿后再次发布即可应用修改。删除 Skill 会关闭它的发布入口，并删除 API Key 和 API 会话历史。
+
+每把 SK Key 和 API Key 都可单独配置「数据权限」，多选部门、角色或已启用的普通用户。所选主体合并后须具备 Skill 所属项目的访问权限。只读工具返回的结果已按项目中发布的对象规则过滤行、隐藏或脱敏字段。留空时使用已配置的知识库和附件。授权范围变化后，浏览器和使用同一把 API Key 的调用方可在原会话继续提问。API 的历史结果仅包含当前权限生效后的轮次。
+
+启用「Login 登录」后，可按访客的账号权限查询。在独立浏览器页面打开 `/api/ontology-skill/v1/skills/{skillId}/sign-in?projectId={projectId}`，输入 Ontology 账号密码。Token 中转使用 `/api/ontology-skill/v1/skills/{skillId}/login?projectId={projectId}#token={userToken}`，并保留部署的路径前缀。将有效的 Ontology Runtime Access Token 或工作台 Bearer Token 放在地址片段中。中转页校验 Skill 所属项目和用户授权，随后移除地址片段。嵌入中转页时沿用 iframe 的网站规则。
+
+两种入口的 Skill 登录有效期均为 7 天。重新打开有效登录或提交问题时自动续期 7 天。浏览器允许保存 Cookie 时，通过 HttpOnly Cookie 恢复登录。中转来源的 Runtime 会话或工作台登录到期或注销后，Skill 登录也会失效。
 
 在 Ontology 工作台打开「管理嵌入 SK Key」，创建密钥后启用 iframe。选择一把 Key，再复制嵌入代码。请保留完整链接，包括公开的 `keyId` 参数和末尾的 `#sk=<SK_KEY>`。每个入口都需要有效的 SK Key 才能打开 Harness 原生会话。持有同一把 Key 的人可以查看该 Key 的会话历史。需要独立会话的用户或入口应分别创建 Key。管理员可以再次复制已保存的 SK Key。旧版签发的 Key 可用原链接打开一次，再刷新 Skill 管理查看完整值。
 
@@ -403,7 +409,7 @@ HTTP 200 JSON 响应和流式 `done` 事件使用以下字段。
 | `answer` | 字符串 | 本轮完整的回答正文，包含内联引用标记。 |
 | `sources` | 对象数组 | 支持答复的引用片段。资料不足时返回空数组。 |
 | `version` | 整数 | 生成该回答时使用的 Skill 发布版本。 |
-| `sessionId` | 字符串 | 本轮保存到的会话 ID。有会话时返回。 |
+| `sessionId` | 字符串 | 本轮保存到的会话 ID。有会话时返回。权限更新后 ID 可能变化，后续请求使用响应返回的 ID。 |
 | `number` | 整数 | 本轮序号，从 1 开始。有会话时返回。 |
 
 ```json

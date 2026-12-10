@@ -8,14 +8,15 @@ import { isAbsolute, join, relative, resolve, sep } from 'node:path'
 import type {} from '@deepseek-ai/dsh-api-session-controller/types'
 import type {} from '@deepseek-ai/dsh-commands/types'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
-import { createUserMessage, type ContextFormed } from '@deepseek-ai/dsh-llm'
+import type { SessionEvent, SessionHeader, SessionId } from '@deepseek-ai/dsh-session'
+import { createUserMessage, HarnessError, type ContextFormed } from '@deepseek-ai/dsh-llm'
 import { renderSkillContent } from '@deepseek-ai/dsh-skill'
 import { credentialKey } from '@deepseek-ai/dsh-credentials'
 import type { CredentialRecord, GrantRecord } from '@deepseek-ai/dsh-credentials/types'
 import { resolveDshHome } from '@deepseek-ai/dsh-home-paths'
 import z from '@deepseek-ai/schemastery'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+import { isOntologyObjectTool, resetOntologyObjectHistory } from './object-history.ts'
 import {
   normalizeOntologyBaseUrl,
   OntologyApiError,
@@ -32,9 +33,12 @@ import type {
   OntologyRuntimeIdentity,
   OntologyRuntimeSessionImport,
   OntologyRuntimeSessionTransfer,
+  OntologySkillCredential,
+  OntologySkillReadScope,
 } from './types.ts'
 
 export type * from './types.ts'
+export { resetOntologyObjectHistory } from './object-history.ts'
 export {
   normalizeOntologyBaseUrl,
   OntologyApiError,
@@ -111,6 +115,7 @@ export class OntologyAuthController extends TypertRemoteService {
   private readonly resourceScope = new AsyncLocalStorage<string>()
   private readonly embedSessions = new AsyncLocalStorage<ReadonlySet<SessionId>>()
   private readonly modelingAgents = new WeakSet<Agent>()
+  private readonly objectHistoryRefreshes = new WeakMap<Agent, Promise<void>>()
 
   /** @param ctx - Host context carrying browser sessions and durable credentials. @param config - Runtime connection policy. */
   constructor(ctx: Context, config: Config) {
@@ -132,7 +137,9 @@ export class OntologyAuthController extends TypertRemoteService {
         await next()
         return
       }
-      if (this.externalRequests.getStore() !== undefined) {
+      const external = this.externalRequests.getStore()
+      if (external !== undefined) {
+        await this.refreshObjectHistory(request.sessionId, external.user, await this.currentScopeKey(), request.signal)
         await next()
         return
       }
@@ -145,6 +152,7 @@ export class OntologyAuthController extends TypertRemoteService {
         )
       }
       if (state.auth.context?.mode === 'runtime') await this.assertSessionScope(request.sessionId, state.auth)
+      await this.refreshObjectHistory(request.sessionId, state.auth.user, this.browserScopeKey(state.auth), request.signal)
       await next()
       if (state.auth.context !== undefined) {
         const agents = this.ctx.get('agents')
@@ -199,6 +207,18 @@ export class OntologyAuthController extends TypertRemoteService {
       }
       await next()
     })
+    ctx.on('agent/pre-step', async ({ agent, signal }, next) => {
+      if (this.embedSessions.getStore() !== undefined) return next()
+      const previous = await this.ctx.credentials.readRecord(this.objectHistoryKey(agent.id))
+      if (previous === undefined) return next()
+      const external = this.externalRequests.getStore()
+      const state = external === undefined ? await this.authentication(signal) : undefined
+      const user = external === undefined
+        ? state?.kind === 'authenticated' ? state.auth.user : undefined
+        : await this.client().current(external.accessToken, this.operationSignal(signal))
+      if (user === undefined || !sameObjectHistoryVersion(previous, user)) return { kind: 'reject' }
+      return next()
+    }, { prepend: true })
   }
 
   /**
@@ -412,6 +432,74 @@ export class OntologyAuthController extends TypertRemoteService {
     throw new RemoteError('session/not-found', '当前项目中没有此会话。', { sessionId: id })
   }
 
+  /** Commit the new authorization only after the prior model context has been cut from the Session. */
+  private async refreshObjectHistory(
+    id: SessionId,
+    user: OntologyRuntimeIdentity,
+    owner: string | undefined,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const key = this.objectHistoryKey(id)
+    const session = this.ctx.get('sessions')?.get(id)
+    const current = await this.ctx.credentials.readRecord(key)
+    if (current !== undefined && sameObjectHistoryVersion(current, user)) return
+    if (current === undefined && !await this.hasUnversionedObjectHistory(id, signal)) return
+    const agent = this.ctx.get('agents')?.get(id)
+    if (agent === undefined || session === undefined || owner === undefined || !await this.owns('session', id, owner)) {
+      throw objectHistoryChanged()
+    }
+    let refresh = this.objectHistoryRefreshes.get(agent)
+    if (refresh === undefined) {
+      refresh = (async () => {
+        // Wait outside the credential lock so any in-flight object reads can settle.
+        agent.cancel({ kind: 'hook', reason: 'Ontology data permissions changed' })
+        await agent.whenIdle()
+        await agent.runMaintenance(async (maintenanceSignal) => {
+          await this.ctx.credentials.modifyRecord(key, async (record) => {
+            maintenanceSignal.throwIfAborted()
+            if (record !== undefined && sameObjectHistoryVersion(record, user)) return undefined
+            // A different account may not adopt another account's history.
+            if (record !== undefined && !ownsObjectHistory(record, user)) throw objectHistoryChanged()
+            if (resetOntologyObjectHistory(session) !== undefined) {
+              const sessions = this.ctx.get('sessions')
+              if (sessions === undefined) throw objectHistoryChanged()
+              await sessions.flush(session)
+            }
+            maintenanceSignal.throwIfAborted()
+            return objectHistoryRecord(user)
+          })
+        })
+      })().finally(() => { this.objectHistoryRefreshes.delete(agent) })
+      this.objectHistoryRefreshes.set(agent, refresh)
+    }
+    await refresh
+    signal.throwIfAborted()
+    requireObjectHistoryVersion(await this.ctx.credentials.readRecord(key), user)
+  }
+
+  /** Find the original Object tool calls when a summary has already replaced them. */
+  private async hasUnversionedObjectHistory(id: SessionId, signal: AbortSignal): Promise<boolean> {
+    const history = this.ctx.get('sessions')?.get(id)?.deriveMessages() ?? []
+    if (history.some(message => message.role === 'assistant' && message.content.some(block =>
+      block.type === 'tool-call' && isOntologyObjectTool(block.name)))) return true
+    if (!history.some(message => String(message.source.kind) === 'compact-checkpoint')) return false
+    using observation = await this.ctx.get('sessionQuery')?.observeSession(id, { signal, projectionMode: 'none' })
+    return observation === undefined || observation.events.some((event: SessionEvent) => event.type === 'tool/call' && isOntologyObjectTool(event.data.name))
+  }
+
+  /** Bind structured results to the live caller's authorization version before the tool reads data. */
+  private async rememberObjectHistory(id: SessionId, user: OntologyRuntimeIdentity): Promise<void> {
+    const record = await this.ctx.credentials.modifyRecord(this.objectHistoryKey(id), current => Promise.resolve(
+      current === undefined ? objectHistoryRecord(user) : undefined,
+    ))
+    requireObjectHistoryVersion(record, user)
+  }
+
+  private objectHistoryKey(id: SessionId): ReturnType<typeof credentialKey> {
+    const suffix = createHash('sha256').update(this.scopeBaseUrl).update('\0').update(id).digest('hex')
+    return credentialKey('ontology-auth-controller', `object-history-${suffix}`)
+  }
+
   /**
    * Read the management page's authenticated draft-modeling selection.
    * @returns Current browser Project context, or absence in standalone and external requests.
@@ -582,8 +670,10 @@ export class OntologyAuthController extends TypertRemoteService {
    * @returns Untrusted JSON for the owning consumer to validate at the wire boundary.
    */
   async requestAuthenticated(request: OntologyAuthenticatedRequest, signal: AbortSignal): Promise<unknown> {
+    const structuredData = /^\/api\/runtime\/(?:projects\/[^/]+\/(?:manifest|objects|links|actions)(?:\/|$)|action-invocations\/)/
+      .test(request.path)
     return this.withRuntimeToken(signal, (token, _project, operationSignal) =>
-      this.client().requestAuthenticated(token, request, operationSignal))
+      this.client().requestAuthenticated(token, request, operationSignal), this.requestTimeoutMs, structuredData)
   }
 
   /**
@@ -643,12 +733,45 @@ export class OntologyAuthController extends TypertRemoteService {
     return this.resourceScope.run(scope, () => this.embedSessions.run(sessions, operation))
   }
 
+  /**
+   * Persist the owner authorization used by a Skill workspace under its stable scope.
+   * @param scope - verified Skill workspace scope.
+   * @param access - stable workspace key and the last allowed revision, or omission to read.
+   * @returns last committed workspace key and revision, if the workspace has been opened.
+   */
+  async skillWorkspaceRevision(
+    scope: string,
+    access?: { workspace: string; revision: string },
+  ): Promise<{ workspace: string; revision: string } | undefined> {
+    const key = credentialKey('ontology-auth-controller', scope)
+    const record = access === undefined ? await this.ctx.credentials.readRecord(key)
+      : await this.ctx.credentials.modifyRecord(key, () => Promise.resolve({ kind: 'grant', payload: access }))
+    const payload = record?.kind === 'grant' ? record.payload : undefined
+    if (typeof payload !== 'object' || payload === null || !('workspace' in payload) || !('revision' in payload)
+      || typeof payload.workspace !== 'string' || !/^skill-[0-9a-f]{64}$/u.test(payload.workspace) || typeof payload.revision !== 'string') return undefined
+    return { workspace: payload.workspace, revision: payload.revision }
+  }
+
   /** Load the release or its knowledge hits for the admitted website and optional verified key. */
   async fetchEmbedRole(id: string, origin: string, signal: AbortSignal,
-    options?: { question?: string; key?: string; keyId?: string }): Promise<Response> {
+    options?: OntologySkillCredential & { question?: string }): Promise<Response> {
     return options?.question === undefined
       ? this.fetchEmbeddedSkill(id, origin, 'native-role', signal, this.requestTimeoutMs, undefined, options)
       : this.fetchEmbeddedSkill(id, origin, 'native-search', signal, 30_000, { question: options.question }, options)
+  }
+
+  /**
+   * Exchange an account login for a Skill session or renew the current Skill session.
+   * @param id - Published Skill that owns the visit.
+   * @param origin - Parent website origin for the handoff.
+   * @param login - Project and entry mode, with the current session token for renewal.
+   * @param credentials - Password credentials or handoff token for a new session. Omit for renewal.
+   * @param signal - Lifetime of the login operation.
+   * @returns The private Runtime response with the Skill session token and expiry.
+   */
+  async skillLogin(id: string, origin: string, login: NonNullable<OntologySkillCredential['login']>,
+    credentials: OntologyLoginRequest | { token: string } | undefined, signal: AbortSignal): Promise<Response> {
+    return this.fetchEmbeddedSkill(id, origin, 'native-login', signal, this.requestTimeoutMs, credentials ?? {}, { login })
   }
 
   /**
@@ -658,19 +781,44 @@ export class OntologyAuthController extends TypertRemoteService {
    * @param release - Version and activation generation the visitor entered.
    * @param source - Source from the successful knowledge tool result.
    * @param signal - Lifetime of the preview request and the visit.
-   * @param keyId - Verified embed key when the visit restores saved conversations.
+   * @param credential - Verified visit credential or SK Key identifier.
    */
   async fetchEmbedSource(id: string, origin: string, release: { version: number; generation: string },
-    source: OntologyKnowledgeSource, signal: AbortSignal, keyId?: string): Promise<Response> {
+    source: OntologyKnowledgeSource, signal: AbortSignal, credential?: OntologySkillCredential | string): Promise<Response> {
     const { fileId, knowledgeBaseId, documentId, chunkId, page } = source
     return this.fetchEmbeddedSkill(id, origin, 'native-source', signal, 120_000, {
       version: release.version, generation: release.generation, fileId, knowledgeBaseId, documentId,
       ...(page === undefined ? { chunkId } : {}),
-    }, keyId === undefined ? undefined : { keyId })
+    }, typeof credential === 'string' ? { keyId: credential } : credential)
   }
 
-  private fetchEmbeddedSkill(id: string, origin: string, action: 'native-role' | 'native-search' | 'native-source',
-    signal: AbortSignal, timeoutMs: number, body?: object, credential?: { key?: string; keyId?: string }): Promise<Response> {
+  /**
+   * Read published Object data using the Skill's bound Project and currently verified identity.
+   * @param scope - Project, release, and authorization revision captured at admission.
+   * @param origin - Admitted site for a browser visit or empty for an API Key.
+   * @param credential - Server-held visit or delivery credential.
+   * @param request - Published read from the Ontology tool suite.
+   * @param signal - Lifetime of the tool call.
+   * @returns Authorized Runtime JSON validated by the tool.
+   */
+  async readSkillObjects(scope: OntologySkillReadScope, origin: string, credential: OntologySkillCredential,
+    request: OntologyAuthenticatedRequest, signal: AbortSignal): Promise<unknown> {
+    const prefix = `/api/runtime/projects/${encodeURIComponent(scope.projectId)}/`
+    if (!request.path.startsWith(prefix)) {
+      throw new HarnessError('Skill 只能查询所属项目。', 'ONTOLOGY_SKILL_PROJECT_MISMATCH')
+    }
+    const result = await this.fetchEmbeddedSkill(scope.skillId, origin, 'native-object', signal, this.requestTimeoutMs,
+      { ...request, version: scope.version, authorizationVersion: scope.authorizationVersion }, credential)
+    if (!result.ok) {
+      const detail: unknown = await result.json().catch(() => undefined)
+      const message: unknown = typeof detail === 'object' && detail !== null ? Reflect.get(detail, 'message') : undefined
+      throw new HarnessError(typeof message === 'string' ? message : '无法读取此 Skill 的本体数据。', 'ONTOLOGY_SKILL_QUERY_FAILED')
+    }
+    return result.json()
+  }
+
+  private fetchEmbeddedSkill(id: string, origin: string, action: 'native-role' | 'native-search' | 'native-source' | 'native-object' | 'native-login',
+    signal: AbortSignal, timeoutMs: number, body?: object, credential?: OntologySkillCredential): Promise<Response> {
     const token = process.env.FILE_ASSISTANT_SERVICE_TOKEN?.trim()
     if (!token) throw new Error('Skill service is not configured')
     return this.fetcher(this.baseUrl + '/api/runtime/skill-delivery/v1/skills/' + encodeURIComponent(id) + '/' + action, {
@@ -679,6 +827,10 @@ export class OntologyAuthController extends TypertRemoteService {
       headers: { authorization: 'Bearer ' + token, 'x-ontology-embed-origin': origin, 'content-type': 'application/json',
         ...(credential?.key === undefined ? {} : { 'x-ontology-embed-key': credential.key }),
         ...(credential?.keyId === undefined ? {} : { 'x-ontology-embed-key-id': credential.keyId }),
+        ...(credential?.apiKey === undefined ? {} : { 'x-ontology-skill-api-key': credential.apiKey }),
+        ...(credential?.login === undefined ? {} : { 'x-ontology-login-project': credential.login.projectId }),
+        ...(credential?.login?.sessionToken === undefined ? {} : { 'x-ontology-skill-session': credential.login.sessionToken }),
+        ...(credential?.login?.standalone === true ? { 'x-ontology-login-standalone': 'true' } : {}),
       },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     })
@@ -688,20 +840,25 @@ export class OntologyAuthController extends TypertRemoteService {
     signal: AbortSignal,
     send: (token: string, project: string | undefined, signal: AbortSignal) => Promise<T>,
     timeoutMs = this.requestTimeoutMs,
+    structuredData = false,
   ): Promise<T> {
     const operationSignal = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
     const external = this.externalRequests.getStore()
+    const sessionId = this.ctx.get('agents')?.currentInitiator()?.id
     if (external !== undefined) {
       try {
+        if (structuredData && sessionId !== undefined) await this.rememberObjectHistory(sessionId, external.user)
         return await send(external.accessToken, external.projectId, operationSignal)
       } catch (error) {
         if (error instanceof OntologyApiError && isUnauthenticated(error)) throw authRequired('expired', error)
         throw error
       }
     }
-    const sessionId = this.ctx.get('agents')?.currentInitiator()?.id
     const sendForSession = async (auth: AuthPayload): Promise<T> => {
-      if (sessionId !== undefined) await this.assertSessionScope(sessionId, auth)
+      if (sessionId !== undefined) {
+        await this.assertSessionScope(sessionId, auth)
+        if (structuredData) await this.rememberObjectHistory(sessionId, auth.user)
+      }
       return send(auth.accessToken, auth.context?.projectId, operationSignal)
     }
     let state = await this.authentication(operationSignal)
@@ -843,6 +1000,28 @@ export class OntologyAuthController extends TypertRemoteService {
     if (operation === 'logout') return new RemoteError('ontology/logout-failed', message, { code, status })
     return new RemoteError('ontology/validation-failed', message, { code, status })
   }
+}
+
+/** An unreadable or old version can never authorize reusing historical object values. */
+function ownsObjectHistory(record: CredentialRecord, user: OntologyRuntimeIdentity): record is GrantRecord & { payload: object } {
+  return record.kind === 'grant' && typeof record.payload === 'object' && record.payload !== null
+    && Reflect.get(record.payload, 'userId') === user.userId
+}
+
+function sameObjectHistoryVersion(record: CredentialRecord, user: OntologyRuntimeIdentity): boolean {
+  return ownsObjectHistory(record, user) && Reflect.get(record.payload, 'authorizationVersion') === user.authorizationVersion
+}
+
+function requireObjectHistoryVersion(record: CredentialRecord | undefined, user: OntologyRuntimeIdentity): void {
+  if (record === undefined || !sameObjectHistoryVersion(record, user)) throw objectHistoryChanged()
+}
+
+function objectHistoryRecord(user: OntologyRuntimeIdentity): GrantRecord {
+  return { kind: 'grant', payload: { userId: user.userId, authorizationVersion: user.authorizationVersion } }
+}
+
+function objectHistoryChanged(): RemoteError {
+  return new RemoteError('ontology/authorization-changed', '数据权限已更新，请在当前会话重新发送。', { resolution: 'retry' })
 }
 
 function isUnauthenticated(error: OntologyApiError): boolean {

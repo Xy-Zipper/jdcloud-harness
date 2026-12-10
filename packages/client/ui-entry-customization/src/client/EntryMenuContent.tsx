@@ -20,7 +20,7 @@ export interface EntryMenuInjected {
   /** Open the Plugins main list. */
   readonly browsePlugins: () => void
   /** Start a Creator draft with this region's prompt without sending it. */
-  readonly createPlugin: () => void
+  readonly createPlugin?: () => void
 }
 
 // The three region owners declare the same fields; the sidebar's slot names them.
@@ -63,9 +63,9 @@ export function EntryMenuContent({
       onSelect={() => { onDismiss(); browsePlugins() }}>
       {t('install')}
     </MenuItemButton>}
-    <MenuItemButton icon={<IconPlusOutlineRegular size={16} />} separatorBefore={!browsable && moreEntries.length > 0}
-      onSelect={() => { onDismiss(); createPlugin() }}>
+    {createPlugin !== undefined && <MenuItemButton icon={<IconPlusOutlineRegular size={16} />}
+      separatorBefore={!browsable && moreEntries.length > 0} onSelect={() => { onDismiss(); createPlugin() }}>
       {t('create')}
-    </MenuItemButton>
+    </MenuItemButton>}
   </>
 }

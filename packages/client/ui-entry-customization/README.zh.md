@@ -34,7 +34,7 @@ kind: "package-reference"
 
 在桌面端，**浏览更多插件**与**创建你的插件**在执行前上报 `more_menu_item_click`，`action` 为 `browse_plugins` 或 `create_plugin`，`region` 为菜单所在区域：**更多**为 `sidebar`，**更多会话视图**为 `conversation`，**更多工具**为 `rightbar`。菜单不上报曝光事件。没有埋点服务时，两项操作行为不变且不上报。
 
-「浏览插件」一行只在 `pluginNavigation` 服务存在时出现；没有该服务时插件照常启动。该服务缺失时仅移除浏览操作，不影响“更多”按钮、未固定的侧栏入口、收起的 View 或创建操作。
+「浏览插件」一行只在 `pluginNavigation` 服务存在时出现。已发布的 Ontology Skill 对话保留折叠的导航入口，并隐藏创建插件操作以及本插件提供的右侧「更多工具」菜单。
 
 -----
 

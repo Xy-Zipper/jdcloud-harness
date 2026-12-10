@@ -71,6 +71,19 @@ describe('session snapshot identity redaction', () => {
     expect(redactSessionSnapshotIds(redacted)).toEqual(redacted)
   })
 
+  it('redacts the Skill visitor principal consistently across events', () => {
+    const principal = { kind: 'ontology-skill-visitor', visitor: otherId }
+    const source = [
+      { type: 'agent/inbox/spliced', data: { inserted: [{ source: { kind: 'user', principal } }] } },
+      { type: 'user/message', data: { source: { kind: 'user', principal } } },
+      { type: 'example', data: { visitor: proseUuid } },
+    ].map(record => JSON.stringify(record)).join('\n')
+    const [output] = redactSessionSnapshotIds([source])
+    expect(output?.match(/"visitor":"\{\{id:1\}\}"/g)).toHaveLength(2)
+    expect(output).toContain(proseUuid)
+    expect(redactSessionSnapshotIds([output!])).toEqual([output])
+  })
+
   it('classifies semantic text plus command, RPC, and retry identity fields', () => {
     const semanticMessage = '88888888-8888-4888-8888-888888888888'
     const anonymousUser = '99999999-9999-4999-8999-999999999999'

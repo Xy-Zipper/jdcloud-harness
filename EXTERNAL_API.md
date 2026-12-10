@@ -325,7 +325,13 @@ The API forwards model-provided stream fields but does not generate or expose hi
 
 [中文接口文档](EXTERNAL_API.zh.md#knowledge-skill-integration)
 
-In the Ontology workbench, open Skill management for the current project. Choose a folder containing `SKILL.md` and select the knowledge bases, then publish. An empty selection searches the project's files in all available bases. Publish again to apply draft edits. Deleting a Skill revokes its public links and keys and removes its API sessions and history.
+In the Ontology workbench, open Skill management for the current project. Choose a folder containing `SKILL.md`, select the knowledge bases the Skill can search, then publish. An empty selection disables document search. Publish again to apply draft edits. Deleting a Skill revokes its public links and keys and removes its API sessions and history.
+
+Configure **Data permissions** independently for each SK Key and API Key. Select departments, roles, or enabled ordinary users. The combined principals must have access to the Skill's owning Project. Its published Object policies filter rows and hide or mask field values before the read-only tools return them. An empty key selection allows the configured knowledge bases and attachments. After a permission change, an open browser visit and an API request authenticated by the same key can continue with the same session ID. API history includes only turns from the current permission scope.
+
+Enable **Login** to use each visitor's own permissions. Open `/api/ontology-skill/v1/skills/{skillId}/sign-in?projectId={projectId}` in its own browser page to sign in with an Ontology username and password. For token handoff, use `/api/ontology-skill/v1/skills/{skillId}/login?projectId={projectId}#token={userToken}`, including any deployment mount prefix. Pass a valid Ontology Runtime Access Token or management Bearer Token in the fragment. The exchange checks the Skill's Project and the user's grants, then removes the fragment. The iframe website rules apply to embedded token handoff.
+
+Both entry points issue a seven-day Skill login. Reopening a valid login or submitting a question renews it for seven days. An HttpOnly cookie restores the login where the browser permits it. A handed-off Skill login also ends when the source Runtime session or management login expires or is revoked.
 
 In the Ontology workbench, open **Manage embed SK Keys** to create a key and enable iframe embedding. Select a key, then copy its iframe code. Keep the complete URL, including the public `keyId` parameter and the `#sk=<SK_KEY>` fragment. Each link needs a valid SK Key to open the native Harness conversation. Everyone with the same key can access its history. Issue separate keys for users or entry points that need separate conversations. Administrators can copy saved SK Keys again. For a key issued before this change, open its existing link once and refresh Skill management to display the saved value.
 
@@ -391,7 +397,7 @@ The HTTP 200 JSON response and the SSE `done` event share these fields.
 | `answer` | String | Complete answer text with inline citation markers. |
 | `sources` | Object array | Excerpts supporting the answer. An empty array indicates insufficient evidence. |
 | `version` | Integer | Published Skill version used for the answer. |
-| `sessionId` | String | Session ID present when the turn was saved. |
+| `sessionId` | String | Session ID present when the turn was saved. Use this returned ID for subsequent requests because it can change after a permission update. |
 | `number` | Integer | Turn number starting at 1, present when the turn was saved. |
 
 | `sources[]` field | Type | Meaning |

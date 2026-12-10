@@ -1,0 +1,10 @@
+- main:
+  - form "订单助手":
+    - heading "订单助手" [level=1]
+    - paragraph: 使用你的 Ontology 账号登录。
+    - text: 账号
+    - textbox "账号": buyer
+    - text: 密码
+    - textbox "密码"
+    - alert: 账号或密码错误。
+    - button "登录"

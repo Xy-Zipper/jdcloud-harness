@@ -27,6 +27,8 @@ export const inject = ['slots', 'locale', 'uiWorkspace']
  * @param ctx - Browser context with slot, locale, and Workspace services, and the optional plugin navigation.
  */
 export function apply(ctx: Context): void {
+  // Published Skill pages can navigate folded entries but cannot start a Creator conversation.
+  const publishedSkill = Reflect.get(window, '__ONTOLOGY_SKILL_VISIT__') !== undefined
   ctx.effect(() => ctx.locale.register('entryCustomization', { en, zh, ja, es, fr, de, ru, pt }))
   const t = ctx.locale.bind('entryCustomization')
   // The Plugins page provides its navigation only while the current Peer may use it.
@@ -44,12 +46,12 @@ export function apply(ctx: Context): void {
       ctx.get('productAnalytics')?.track('more_menu_item_click', { region, action: 'browse_plugins' })
       ctx.get('pluginNavigation')?.openList()
     },
-    createPlugin: () => {
+    ...publishedSkill ? {} : { createPlugin: () => {
       ctx.get('productAnalytics')?.track('more_menu_item_click', { region, action: 'create_plugin' })
       ctx.uiWorkspace.startSession(undefined, {
         agentPreset: 'cordis', prompt: t(`createPrompt.${region}`), whenDraftExists: 'append',
       })
-    },
+    } },
   })
   ctx.slots.inject('sidebar.panellist.actions', () => ctx.slots.register({
     name: 'sidebar.panellist.actions', id: 'entry-customization', locale: 'entryCustomization',
@@ -59,8 +61,10 @@ export function apply(ctx: Context): void {
     name: 'conversation.session.header.views.actions', id: 'entry-customization', locale: 'entryCustomization',
     inject: () => injected('conversation'),
   }, EntryMenuContent))
-  ctx.slots.inject('sidebar.right.tab.guide.actions', () => ctx.slots.register({
-    name: 'sidebar.right.tab.guide.actions', id: 'entry-customization', locale: 'entryCustomization',
-    inject: () => injected('rightbar'),
-  }, EntryMenuContent))
+  if (!publishedSkill) {
+    ctx.slots.inject('sidebar.right.tab.guide.actions', () => ctx.slots.register({
+      name: 'sidebar.right.tab.guide.actions', id: 'entry-customization', locale: 'entryCustomization',
+      inject: () => injected('rightbar'),
+    }, EntryMenuContent))
+  }
 }

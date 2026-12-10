@@ -85,6 +85,8 @@ export function redactSessionSnapshotIds(logs: readonly string[]): string[] {
 
     const identifiedMessage = messageId(value)
     if (identifiedMessage !== undefined) claim(identifiedMessage, 'message')
+    // Published Skill visits reuse one transport principal across inbox and message events.
+    if (value.kind === 'ontology-skill-visitor') claim(value.visitor, 'id')
     for (const [childKey, item] of Object.entries(value)) {
       if (recordType === 'approval/asked' || recordType === 'approval/decided') {
         if (childKey === 'id') claim(item, 'approval')

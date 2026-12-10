@@ -42,7 +42,7 @@ export interface OntologyObjectSummary {
   readonly id: OntologyObjectTypeId
   readonly label: string
   readonly description: string
-  readonly primaryKey: OntologyPropertySummary
+  readonly primaryKey: OntologyPropertySummary | null
 }
 
 /** Enabled rule published for the current Project. */

@@ -9,6 +9,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'ontology/logout-failed': { readonly code: string | null; readonly status: number | null }
     'ontology/administrator-required': { readonly capability: 'danger-full-access' }
     'ontology/external-project-forbidden': { readonly projectId: string }
+    'ontology/authorization-changed': { readonly resolution: 'retry' }
   }
 }
 
@@ -62,6 +63,22 @@ export interface OntologyAuthenticatedRequest {
   readonly method: 'GET' | 'POST' | 'DELETE'
   readonly path: `/api/runtime/${string}`
   readonly body?: Readonly<Record<string, unknown>>
+}
+
+/** Server-only credentials for one published Skill entry. */
+export interface OntologySkillCredential {
+  readonly key?: string
+  readonly keyId?: string
+  readonly apiKey?: string
+  readonly login?: { readonly projectId: string; readonly sessionToken?: string; readonly standalone?: boolean }
+}
+
+/** Release and authorization revision checked on each structured Skill read. */
+export interface OntologySkillReadScope {
+  readonly skillId: string
+  readonly projectId: string
+  readonly version: number
+  readonly authorizationVersion: string
 }
 
 /** Redacted authentication state returned to the browser. */
@@ -129,3 +146,5 @@ export function readOntologyKnowledgeSources(value: unknown): OntologyKnowledgeS
   }
   return sources
 }
+export { readOntologyPermissionNotice } from './permission-notice.ts'
+export type { OntologyPermissionNotice } from './permission-notice.ts'

@@ -1,0 +1,8 @@
+version: 1
+scenario: ontology-skill-permission-refresh
+profile: web
+composition: web-ontology-login
+recording: authored
+header:
+  class: active-skill-permission-refresh
+  pin: true

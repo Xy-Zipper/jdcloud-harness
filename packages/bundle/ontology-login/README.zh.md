@@ -51,7 +51,17 @@ ONTOLOGY_REQUEST_TIMEOUT_MS=15000
 
 侧栏顶部使用 Ontology 账号控件，底部显示「更多」。「更多」可打开面板设置，Ontology 管理员还可以进入独立的 Skill 页面。该组合包停用官方账号界面及其通知。
 
-已发布 Skill 的 iframe 加载 Harness 原生应用，提供原生输入框、附件和段落引用。打开 iframe 需要有效的 SK Key，并恢复该 Key 保存的原生会话。每个 Key 有独立的工作区。服务端在使用会话时校验嵌入网站和 Key。Agent 采用已发布的角色和知识库范围。服务端 API 支持按密钥隔离会话、JSON 答复及 SSE 正文增量。参见[知识 Skill 集成](../../../EXTERNAL_API.md#knowledge-skill-integration)。
+已发布 Skill 的 iframe 加载 Harness 原生应用，提供原生输入框、附件和段落引用。打开 iframe 需要有效的 SK Key，并恢复该 Key 保存的原生会话。每个 Key 有独立的工作区。服务端在使用会话时校验嵌入网站和 Key。Agent 使用已发布的角色和附件读取工具。发布版本选中至少一个知识库时启用文档检索。服务端 API 支持按密钥隔离会话、JSON 答复及 SSE 正文增量。参见[知识 Skill 集成](../../../EXTERNAL_API.md#knowledge-skill-integration)。
+
+在已发布 Skill 中，「下载 Session 日志」会保存包含 `conversation.md` 的 ZIP。「复制会话为 Markdown」会复制同一份对话。当前 SK Key 可导出其所属会话中的用户消息、助手回复和附件名称。
+
+已发布 Skill 可查询所属项目的对象和关系。每把密钥使用各自保存的部门、角色和用户。Token 中转与独立账号密码登录沿用访客自己的权限。会话归已验证的接入凭证，当前授权版本决定后续查询可用的历史和数据。
+
+账号密码登录和 Token 中转都通过 Skill 专用的 HttpOnly Cookie 恢复有效登录。重新打开入口或成功提交问题时续期 7 天。后台权限检查只验证当前会话。
+
+数据权限变更后，只要接入凭证仍获授权，就可在当前 Skill 会话继续提问。模型按新权限查询。服务端仅提供当前权限范围的历史记录和导出文件。
+
+在已发布的浏览器对话中，可以让 Skill 导出 Excel、Word、PDF、PowerPoint，以及 CSV、Markdown、JSON 等文本文件。已有的二进制内容也能按原扩展名保存。`save_skill_excel` 用表格行生成工作簿，`save_skill_file` 保存文本和二进制内容，也能用结构化文字生成 Word、PDF 和 PowerPoint。文件保存到当前凭证的工作区，并在回复下方显示卡片。点击卡片预览浏览器支持的格式，右键下载原文件。导出沿用查询结果中的值和脱敏结果。发布页面隐藏终端和创建插件入口。
 
 打开原文时，Harness 在该访客会话的成功检索结果中解析引用。Ontology 校验当前发布版本、嵌入网站和入库文档映射后返回文件。
 

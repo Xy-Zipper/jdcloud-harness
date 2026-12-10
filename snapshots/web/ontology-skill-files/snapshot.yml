@@ -1,0 +1,10 @@
+version: 1
+scenario: ontology-skill-files
+profile: web
+composition: web-ontology-login
+recording: authored
+header:
+  class: published-skill-files
+  pin: true
+workspace:
+  final: true
