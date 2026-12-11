@@ -6,11 +6,14 @@ import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ForgeReviewThread, ForgeThreadId } from '@deepseek-ai/dsh-experimental-forge/types'
 import { RemoteError, type RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { en } from '../src/client/locales.ts'
+import { hostCopy } from './client-fixtures.client.ts'
 import { Avatar, OutdatedThreads, ThreadCard, type ThreadActions, type ThreadWrites } from '../src/client/ReviewThreads.tsx'
 import { ThreadList, type ThreadListProps } from '../src/client/ThreadList.tsx'
 import { diffFile, reviewComment, reviewThread } from './thread-fixtures.client.ts'
 
-const t = makeTranslate(en)
+const english = makeTranslate(en)
+/** Copy of a view of a GitHub pull request, which names the code host and the noun. */
+const t = (key: string, params?: Record<string, unknown>): string => english(key, { forge: 'GitHub', noun: 'PR', ...params })
 const OLD = 'b'.repeat(40)
 const scrolled = vi.fn()
 
@@ -26,7 +29,7 @@ afterEach(() => {
 
 function actions(overrides: Partial<ThreadActions> = {}): ThreadActions {
   return {
-    author: 'octo', focused: null,
+    author: 'octo', focused: null, forge: 'github',
     addToInput: vi.fn(() => true), openLink: vi.fn(), readText: vi.fn(async (): Promise<RemoteResult<string>> => ({ ok: true, value: 'a\nb\nc' })),
     inputFailed: vi.fn(),
     writes: null,
@@ -40,6 +43,8 @@ function writes(overrides: Partial<ThreadWrites> = {}): ThreadWrites {
 }
 
 const LINE = { kind: 'line', side: 'R', startLine: 3, endLine: 3 } as const
+const OUTDATED = { kind: 'outdated', lost: false } as const
+const LOST = { kind: 'outdated', lost: true } as const
 
 const outdated = (overrides: Partial<ForgeReviewThread> = {}): ForgeReviewThread => reviewThread({
   id: 'old' as ForgeThreadId, current: null, original: { commit: OLD, startLine: 2, endLine: 3 }, diffHunk: '@@ -1 +1,3 @@\n a\n+b\n+c', ...overrides,
@@ -129,7 +134,7 @@ describe('ThreadCard writes', () => {
     expect(open.getByRole('button', { name: 'Resolve thread' })).toHaveProperty('disabled', true)
     expect(await open.findByRole('alert')).toHaveProperty('textContent', 'Refused')
     fireEvent.click(open.getByRole('button', { name: 'Resolve thread' }))
-    await vi.waitFor(() => { expect(open.getByRole('alert').textContent).toBe(en['thread.writeUnknown']) })
+    await vi.waitFor(() => { expect(open.getByRole('alert').textContent).toBe(hostCopy('thread.writeUnknown')) })
     open.unmount()
     const settled = render(<ThreadCard thread={reviewThread({ id: 't2' as ForgeThreadId, resolved: true, viewerCanResolve: true })} place={LINE}
       actions={actions({ writes: writes({ write }), focused: { id: 't2' as ForgeThreadId, revision: 1 } })} t={t} />)
@@ -267,15 +272,31 @@ describe('ThreadCard', () => {
     fireEvent.click(view.getByRole('button', { name: en['review.addToInput'] }))
     expect(shared.addToInput).toHaveBeenCalledWith(thread, 'R3')
     expect(shared.inputFailed).toHaveBeenCalledOnce()
-    fireEvent.click(view.getByRole('button', { name: en['thread.openOnHost'] }))
+    // The action that opens the thread on its code host carries that host's mark.
+    const open = view.getByRole('button', { name: hostCopy('thread.openOnHost') })
+    expect(open.querySelector('svg[viewBox="-2 -2 28 28"]')).not.toBeNull()
+    fireEvent.click(open)
     expect(shared.openLink).toHaveBeenCalledWith(thread.comments[0]?.url)
+  })
+
+  it('names the destination of the quote and reports a refusal once the quote settles', async () => {
+    const shared = actions({
+      addToInput: vi.fn(async () => await Promise.reject(new Error('closed'))),
+      quoteCopy: { add: 'reviewPage.addToChat', added: 'reviewPage.addedToChat', failed: 'reviewPage.addToChatFailed' },
+    })
+    const view = render(<ThreadCard thread={reviewThread()} place={LINE} actions={shared} t={t} />)
+    expect(view.queryByRole('button', { name: en['review.addToInput'] })).toBeNull()
+    fireEvent.click(view.getByRole('button', { name: 'Add to chat' }))
+    expect(shared.inputFailed).not.toHaveBeenCalled()
+    await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)) })
+    expect(shared.inputFailed).toHaveBeenCalledOnce()
   })
 
   it('names a file thread and offers no page without one', () => {
     const view = render(<ThreadCard thread={reviewThread({ subject: 'file', current: null, original: null, comments: [reviewComment({ url: null })] })}
       place={{ kind: 'file' }} actions={actions()} t={t} />)
     expect(view.getByRole('region', { name: en['thread.fileLevel'] }).textContent).toContain(en['thread.fileLevel'])
-    expect(view.queryByRole('button', { name: en['thread.openOnHost'] })).toBeNull()
+    expect(view.queryByRole('button', { name: hostCopy('thread.openOnHost') })).toBeNull()
   })
 
   it('folds a resolved thread into one row until unfolded or jumped to, and folds it again after a jump', () => {
@@ -298,9 +319,11 @@ describe('ThreadCard', () => {
   it('shows an outdated thread at its original lines with the end of its hunk and the file at that commit', async () => {
     let answer: (value: RemoteResult<string>) => void = () => {}
     const shared = actions({ readText: vi.fn(() => new Promise<RemoteResult<string>>((resolve) => { answer = resolve })) })
-    const view = render(<ThreadCard thread={outdated()} place={{ kind: 'outdated' }} actions={shared} t={t} />)
+    const view = render(<ThreadCard thread={outdated()} place={OUTDATED} actions={shared} t={t} />)
     const card = view.getByRole('region', { name: 'Originally R2–3' })
     expect(card.textContent).toContain(`Originally R2–3 · on ${OLD.slice(0, 7)}`)
+    expect(within(card).getByText(en['thread.outdatedTag'])).toBeDefined()
+    expect(within(card).queryByText(en['thread.lostTag'])).toBeNull()
     expect([...card.querySelectorAll('[class*="excerptLine"]')].map(line => line.textContent)).toEqual(['@@ -1 +1,3 @@', ' a', '+b', '+c'])
     // The quote names the lines the thread was written on, as the card does.
     fireEvent.click(view.getByRole('button', { name: en['review.addToInput'] }))
@@ -315,16 +338,37 @@ describe('ThreadCard', () => {
     fireEvent.click(view.getByRole('button', { name: en['thread.hideOriginal'] }))
     expect(view.queryByRole('region', { name: en['thread.viewOriginal'] })).toBeNull()
     const failing = { ...shared, readText: vi.fn(async (): Promise<RemoteResult<string>> => ({ ok: false, error: new RemoteError('forgePanel/diff-failed', 'gone', {}) })) }
-    view.rerender(<ThreadCard thread={outdated()} place={{ kind: 'outdated' }} actions={failing} t={t} />)
+    view.rerender(<ThreadCard thread={outdated()} place={OUTDATED} actions={failing} t={t} />)
     fireEvent.click(view.getByRole('button', { name: en['thread.viewOriginal'] }))
     await act(async () => { await Promise.resolve() })
     expect(view.getByRole('alert').textContent).toBe('Could not read the file at that commit: gone')
   })
 
   it('offers no file at that commit for an old-side thread and no excerpt without a recorded hunk', () => {
-    const view = render(<ThreadCard thread={outdated({ side: 'L', diffHunk: null })} place={{ kind: 'outdated' }} actions={actions()} t={t} />)
+    const view = render(<ThreadCard thread={outdated({ side: 'L', diffHunk: null })} place={OUTDATED} actions={actions()} t={t} />)
     expect(view.queryByRole('button', { name: en['thread.viewOriginal'] })).toBeNull()
     expect(view.container.querySelector('[class*="excerpt"]')).toBeNull()
+  })
+
+  it('marks a lost thread, keeps the lines and hunk the host recorded, and offers no file at a commit the host lacks', () => {
+    const view = render(<ThreadCard thread={outdated()} place={LOST} actions={actions()} t={t} />)
+    const card = view.getByRole('region', { name: 'Originally R2–3' })
+    expect(within(card).getByText(en['thread.lostTag'])).toBeDefined()
+    expect(within(card).queryByText(en['thread.outdatedTag'])).toBeNull()
+    expect(card.querySelectorAll('[class*="excerptLine"]')).toHaveLength(4)
+    expect(view.queryByRole('button', { name: en['thread.viewOriginal'] })).toBeNull()
+  })
+
+  it('heads a line thread the host recorded no commit for with its tag alone, not as a file thread', () => {
+    const shared = actions()
+    const view = render(<ThreadCard thread={outdated({ original: null })} place={LOST} actions={shared} t={t} />)
+    const card = view.getByRole('region', { name: en['thread.lostTag'] })
+    expect(card.querySelector('[class*="header"]')?.textContent).toBe(en['thread.lostTag'])
+    expect(card.textContent).not.toContain(en['thread.fileLevel'])
+    expect(card.querySelector('[class*="excerpt"]')).toBeNull()
+    // Without lines to name, the quote carries no range.
+    fireEvent.click(view.getByRole('button', { name: en['review.addToInput'] }))
+    expect(shared.addToInput).toHaveBeenCalledWith(expect.objectContaining({ id: 'old' }), null)
   })
 })
 
@@ -333,18 +377,29 @@ describe('OutdatedThreads', () => {
     const empty = render(<OutdatedThreads threads={[]} actions={actions()} t={t} />)
     expect(empty.container.textContent).toBe('')
     cleanup()
-    const view = render(<OutdatedThreads threads={[outdated()]} actions={actions()} t={t} />)
+    const threads = [{ thread: outdated(), place: OUTDATED }]
+    const view = render(<OutdatedThreads threads={threads} actions={actions()} t={t} />)
     expect(view.container.textContent).toContain('1 outdated threads')
     fireEvent.click(view.getByRole('button', { name: en['thread.collapse'] }))
     expect(view.container.querySelector('[data-forge-thread]')).toBeNull()
-    view.rerender(<OutdatedThreads threads={[outdated()]} actions={actions({ focused: { id: 'elsewhere' as ForgeThreadId, revision: 1 } })} t={t} />)
+    view.rerender(<OutdatedThreads threads={threads} actions={actions({ focused: { id: 'elsewhere' as ForgeThreadId, revision: 1 } })} t={t} />)
     expect(view.container.querySelector('[data-forge-thread]')).toBeNull()
-    view.rerender(<OutdatedThreads threads={[outdated()]} actions={actions({ focused: { id: 'old' as ForgeThreadId, revision: 2 } })} t={t} />)
+    view.rerender(<OutdatedThreads threads={threads} actions={actions({ focused: { id: 'old' as ForgeThreadId, revision: 2 } })} t={t} />)
     expect(view.container.querySelector('[data-forge-thread]')).not.toBeNull()
     fireEvent.click(view.getByRole('button', { name: en['thread.collapse'] }))
     expect(view.container.querySelector('[data-forge-thread]')).toBeNull()
     fireEvent.click(view.getByRole('button', { name: en['thread.expand'] }))
     expect(view.container.querySelector('[data-forge-thread]')).not.toBeNull()
+  })
+
+  it('keeps lost threads in the section, each with its own tag', () => {
+    const view = render(<OutdatedThreads actions={actions()} t={t} threads={[
+      { thread: outdated(), place: OUTDATED }, { thread: outdated({ id: 'lost' as ForgeThreadId }), place: LOST },
+    ]} />)
+    expect(view.container.textContent).toContain('2 outdated threads')
+    const tags = [...view.container.querySelectorAll('[data-forge-thread]')].map(card => card.querySelector('[class*="header"]')?.textContent)
+    expect(tags).toEqual([`Originally R2–3 · on ${OLD.slice(0, 7)}${en['thread.outdatedTag']}${en['thread.viewOriginal']}`,
+      `Originally R2–3 · on ${OLD.slice(0, 7)}${en['thread.lostTag']}`])
   })
 })
 
@@ -352,7 +407,7 @@ describe('ThreadList', () => {
   function list(overrides: Partial<ThreadListProps> = {}) {
     const props: ThreadListProps = {
       entries: [], files: [], truncated: false, url: 'https://github.com/octo/demo/pull/7', filter: 'all', claim: false,
-      claimed: vi.fn(), choose: vi.fn(), open: vi.fn(), openLink: vi.fn(), close: vi.fn(), t, ...overrides,
+      claimed: vi.fn(), choose: vi.fn(), open: vi.fn(), openLink: vi.fn(), forge: 'github', close: vi.fn(), t, ...overrides,
     }
     return { props, view: render(<ThreadList {...props} />) }
   }
@@ -362,12 +417,15 @@ describe('ThreadList', () => {
     cleanup()
     const { view } = list({ entries: [{ thread: reviewThread(), place: { kind: 'line', side: 'R', startLine: 3, endLine: 3 } }], filter: 'resolved' })
     expect(view.getByText(en['thread.none'])).toBeDefined()
-    expect(view.getByRole('button', { name: en['thread.openAll'] }).parentElement?.textContent).toBe(en['thread.openAll'])
+    const all = view.getByRole('button', { name: hostCopy('thread.openAll') })
+    expect(all.parentElement?.textContent).toBe(hostCopy('thread.openAll'))
+    expect(all.querySelector('svg[viewBox="-2 -2 28 28"]')).not.toBeNull()
   })
 
   it('orders each file\'s threads from file threads to lines to outdated ones and describes each', () => {
     const entries = [
-      { thread: outdated({ id: 'gone' as ForgeThreadId, comments: [reviewComment(), reviewComment()] }), place: { kind: 'outdated' } as const },
+      { thread: outdated({ id: 'gone' as ForgeThreadId, comments: [reviewComment(), reviewComment()] }), place: OUTDATED },
+      { thread: outdated({ id: 'lost' as ForgeThreadId, original: null }), place: LOST },
       { thread: reviewThread({ id: 'late' as ForgeThreadId }), place: { kind: 'line', side: 'R', startLine: 9, endLine: 9 } as const },
       { thread: reviewThread({ id: 'away' as ForgeThreadId, current: null, original: null }), place: { kind: 'elsewhere' } as const },
       { thread: reviewThread({ id: 'whole' as ForgeThreadId, subject: 'file', current: null, original: null }), place: { kind: 'file' } as const },
@@ -377,14 +435,15 @@ describe('ThreadList', () => {
     ]
     const { view, props } = list({ entries })
     const items = [...view.container.querySelectorAll('[data-forge-thread-item]')]
-    expect(items.map(item => item.getAttribute('data-forge-thread-item'))).toEqual(['whole', 'early', 'late', 'gone', 'away'])
+    expect(items.map(item => item.getAttribute('data-forge-thread-item'))).toEqual(['whole', 'early', 'late', 'gone', 'lost', 'away'])
     expect(items.map(item => item.querySelector('[class*="meta"]')?.textContent)).toEqual([
-      en['thread.fileLevel'], 'L2–4', 'R9', `Originally R2–3 · on ${OLD.slice(0, 7)} · 1 replies`, '',
+      en['thread.fileLevel'], 'L2–4', 'R9', `Originally R2–3 · on ${OLD.slice(0, 7)} · 1 replies`, '', '',
     ])
     expect(items[1]?.querySelector('[class*="excerpt"]')?.textContent).toBe('Title Note code link x')
     expect(items[1]?.textContent).toContain(en['thread.bot'])
-    expect(items[3]?.textContent).toContain(en['thread.outdatedTag'])
-    expect(items[4]?.textContent).toContain(en['thread.elsewhereTag'])
+    expect(items[3]?.querySelector('[class*="tags"]')?.textContent).toBe(en['thread.outdatedTag'])
+    expect(items[4]?.querySelector('[class*="tags"]')?.textContent).toBe(en['thread.lostTag'])
+    expect(items[5]?.textContent).toContain(en['thread.elsewhereTag'])
     fireEvent.click(items[3]!)
     expect(props.open).toHaveBeenCalledWith(entries[0], false)
     fireEvent.click(view.getByRole('radio', { name: /^Unresolved/ }))

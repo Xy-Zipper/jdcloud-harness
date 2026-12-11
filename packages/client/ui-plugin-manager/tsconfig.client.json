@@ -40,6 +40,15 @@
       "path": "../ui-primitives"
     },
     {
+      "path": "../ui-conversation/tsconfig.client.json"
+    },
+    {
+      "path": "../ui-input-trigger"
+    },
+    {
+      "path": "../modules"
+    },
+    {
       "path": "../ui-renderer"
     },
     {

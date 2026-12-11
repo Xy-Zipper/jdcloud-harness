@@ -1,18 +1,19 @@
 /** Browser-safe request, result, and lifecycle vocabulary for the Session Remote service. */
 
 import type {} from '@deepseek-ai/dsh-agent/types'
-import type { NativeFileApplication } from '@deepseek-ai/dsh-native-command/types'
 import type {
   ImageAttachmentLimits, ImageAttachmentRef, ImageMediaType,
 } from '@deepseek-ai/dsh-attachment'
 import type { Branded } from '@deepseek-ai/dsh-brand'
 import type { LlmAttemptId, MessageId } from '@deepseek-ai/dsh-llm/types'
-import type { LlmModelBadge, TextBlock } from '@deepseek-ai/dsh-llm'
-import type { SessionId, SessionSeq, SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
+import type { TextBlock } from '@deepseek-ai/dsh-llm'
+import type { SessionId, SessionOrigin, SessionSeq, SessionSeqCursor } from '@deepseek-ai/dsh-session/types'
 import type { SessionProjectionMap, SessionProjectionSummaryExcluded, SessionProjectionSummaryValues } from '@deepseek-ai/dsh-session-projection/types'
 import type { Principal } from '@deepseek-ai/dsh-typert-protocol'
 import type { JsonValue } from '@deepseek-ai/dsh-util-values'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
+
+export type { SessionListMetadata } from '@deepseek-ai/dsh-session-query/types'
 
 /** Permanent deletion of one Session and its provider-owned storage directory. */
 export interface SessionDeleteRequest {
@@ -28,8 +29,6 @@ declare module '@deepseek-ai/dsh-session-projection/types' {
   interface SessionProjectionMap {
     /** Eligible latest failed turn/end for an empty prompt, or null. */
     conversationContinuation: SessionSeq | null
-    /** Persisted facts used to summarize a Session without activating it. */
-    sessionListMetadata: SessionListMetadata
     /**
      * Image-intake limits enforced by the Session prompt endpoint. Boot
      * constant, excluded from Session summary payloads: every Session shares
@@ -65,14 +64,6 @@ declare module '@deepseek-ai/cordis' {
       next: () => Promise<void>,
     ): Promise<void>
   }
-}
-
-/** Persisted hints used to summarize a cold Session. */
-export interface SessionListMetadata {
-  /** Whether the folded prefix contains no turn. */
-  readonly blank: boolean
-  /** Latest human-authored prompt time in the folded prefix. */
-  readonly lastPromptAt: number | null
 }
 
 /**
@@ -132,52 +123,6 @@ export interface ModelSelection {
   readonly reasoningEffort?: string
 }
 
-/** One adapter-owned reasoning effort for an exact model route. */
-export interface ModelReasoningEffort {
-  readonly id: string
-  readonly name: string
-  readonly description?: string
-}
-
-/** Selectable reasoning metadata for one exact model route. */
-export interface ModelReasoning {
-  readonly efforts: readonly ModelReasoningEffort[]
-  readonly defaultEffort?: string
-}
-
-/** One model displayed inside its provider group. */
-export interface ModelCatalogModel {
-  readonly id: string
-  readonly name: string
-  readonly description?: string
-  readonly reasoning?: ModelReasoning
-  /** Provider-authored label shown beside the name; display data only. */
-  readonly badge?: LlmModelBadge
-}
-
-/** One provider and its successfully loaded model catalog. */
-export interface ModelProviderGroup {
-  readonly id: string
-  readonly name: string
-  readonly models: readonly ModelCatalogModel[]
-}
-
-/** One provider whose model catalog lookup failed. */
-export interface ModelCatalogFailure {
-  readonly id: string
-  readonly name: string
-  readonly message: string
-}
-
-/** Host-generation model catalog and the default used by unconfigured Sessions. */
-export interface ModelCatalog {
-  readonly default: ModelSelection
-  /** Provider routes with at least one currently available catalog model. */
-  readonly routableProviders: readonly string[]
-  readonly groups: readonly ModelProviderGroup[]
-  readonly failures: readonly ModelCatalogFailure[]
-}
-
 /** One client-requested mutation of a still-pending queue item. */
 export type QueueAction =
   | {
@@ -199,7 +144,7 @@ export interface SessionSummary {
   readonly running: boolean
   readonly blank: boolean
   readonly parentSessionId?: SessionId
-  readonly origin?: 'subagent'
+  readonly origin?: SessionOrigin
   readonly cwd?: string
   readonly projections?: SessionProjectionHints
 }
@@ -222,8 +167,6 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/observation-ended': Record<string, never>
     /** No state arrived before the deadline; a timeout after a state returns its value instead. */
     'session/wait-timeout': Record<string, never>
-    'session/provider-credentials-unavailable': Record<string, never>
-    'session/provider-models-unavailable': { readonly provider: string }
     'session/model-unavailable': { readonly provider: string; readonly model: string }
     'session/conflict': {
       readonly sessionId: SessionId
@@ -234,6 +177,7 @@ declare module '@deepseek-ai/dsh-typert-protocol' {
     'session/writer-held': { readonly sessionId: SessionId }
     /** Permanent deletion requires all Session work to stop first. */
     'session/delete-active': { readonly sessionId: SessionId }
+    'session/delete-unavailable': Record<string, never>
     'session/agent-busy': { readonly reason: string }
     'session/invalid-time-zone': { readonly value: string }
     'session/workspace-attach-failed': { readonly sessionId: SessionId; readonly workspaceId: string }
@@ -452,6 +396,8 @@ export interface SessionForkRequest {
   readonly atSeq?: number
   /** False asks the Host to check for required migration before forking. Defaults to true. */
   readonly allowMigration?: boolean
+  /** Durable classification of the child; omission creates an ordinary Session. */
+  readonly origin?: 'side'
 }
 
 /** Identity of a newly forked Session. */
@@ -511,21 +457,6 @@ export interface SessionCancelValue {
   readonly accepted: true
 }
 
-/** Request to open one path prepared by a Session-aware caller on the Host desktop. */
-export interface SessionOpenWorkspacePathRequest {
-  /** File-manager navigation when requested; omission uses the default application. */
-  readonly action?: 'reveal'
-  /** Registered application identifier; ignored for reveal. Omission preserves the operating system default. */
-  readonly application?: string
-  /** Path after best-effort Session workspace resolution, in Host filesystem syntax. */
-  readonly path: string
-}
-
-/** Confirmation that the Host handed a workspace path to its native opener. */
-export interface SessionOpenWorkspacePathValue {
-  readonly opened: true
-}
-
 /** Client-minted prompt identity used to reconcile optimistic and durable messages. */
 export type SessionRequestId = Branded<'session-request-id'>
 
@@ -578,7 +509,7 @@ export interface SessionWireHeader {
   readonly parentSession?: SessionId
   /** Whether the Session contains a fork-inherited prefix. */
   readonly isSeeded: boolean
-  readonly origin?: 'subagent'
+  readonly origin?: SessionOrigin
   readonly delegationDepth?: number
   readonly agentPreset?: string
 }
@@ -854,6 +785,3 @@ declare module '@deepseek-ai/cordis' {
 
 /** JSON-compatible projection value accepted by list consumers. */
 export type SessionProjectionValue = JsonValue
-
-/** Application metadata returned by the serving desktop for one file. */
-export type SessionWorkspacePathApplication = NativeFileApplication

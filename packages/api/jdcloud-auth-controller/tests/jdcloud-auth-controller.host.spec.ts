@@ -150,7 +150,7 @@ describe('JDCloud user directories', () => {
     expect(new Set([first, second, third, fourth]).size).toBe(4)
     await setLogin('https://example.com', 'corp-a', 'user-a')
     mkdirSync(join(first, 'project'))
-    symlinkSync(second, join(first, 'escape'), 'dir')
+    symlinkSync(second, join(first, 'escape'), process.platform === 'win32' ? 'junction' : 'dir')
     await expect(ctx.jdcloudAuthController.assertWorkspacePath(join(first, 'project'))).resolves.toBeUndefined()
     await expect(ctx.jdcloudAuthController.assertWorkspacePath(second)).rejects.toMatchObject({ code: 'gateway/bad-request' })
     await expect(ctx.jdcloudAuthController.assertWorkspacePath(join(first, 'escape')))

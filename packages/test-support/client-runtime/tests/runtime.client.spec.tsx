@@ -19,10 +19,10 @@ import type { WorkspaceId } from '@deepseek-ai/dsh-api-workspace-controller/clie
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type {
   GlobalStandardProps, PropsRenderSlots, SessionStandardProps, SlotRendererHost,
-} from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-slots/client'
 import { SlotTestRuntime } from '@deepseek-ai/dsh-client-test-runtime'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface SlotMap {
     'trt.panel': { kind: 'single'; scope: 'root'; owner: { label?: string } }
     'trt.chat': { kind: 'single'; scope: 'session' }
@@ -265,11 +265,22 @@ describe('sessions', () => {
     const second = runtime.sessions.retain(id, { source: 'testOperation' })
     const scope = first.binding.ctx
     await Promise.all([first.ready, second.ready])
-    expect(info.getSnapshot()).toEqual({ referenceCount: 2, retainedBy: { testOperation: 2 } })
+    expect(info.getSnapshot()).toEqual({ referenceCount: 2, retainedBy: { testOperation: 2 }, connectionCount: 2 })
     expect(runtime.sessions.list.getSnapshot().byId[id]?.retainedBy).toEqual({ testOperation: 2 })
+    expect('retainedFacets' in info.getSnapshot()).toBe(false)
+    const rendered = runtime.sessions.retain(id)
+    expect(info.getSnapshot().retainedFacets).toEqual({ conversation: 1 })
+    rendered.release()
+    const draftHeld = runtime.sessions.retain(id, { source: 'testOperation', connection: false })
+    await draftHeld.ready
+    expect(info.getSnapshot()).toMatchObject({ referenceCount: 3, connectionCount: 2 })
     first.release()
-    expect(info.getSnapshot()).toEqual({ referenceCount: 1, retainedBy: { testOperation: 1 } })
     second.release()
+    expect(info.getSnapshot()).toEqual({ referenceCount: 1, retainedBy: { testOperation: 1 } })
+    const another = runtime.sessions.retain(id, { source: 'testOperation', connection: false })
+    another.release()
+    draftHeld.release()
+    expect('retainedFacets' in info.getSnapshot()).toBe(false)
     await scope.fiber.dispose()
     expect(info.getSnapshot()).toEqual({ referenceCount: 0, retainedBy: {} })
 
@@ -903,6 +914,24 @@ describe('workspaces action face', () => {
     expect(ws.list.getSnapshot().archivedSessionIds).toEqual(['s1'])
     await ws.unarchiveSession('s1' as SessionId)
     expect(ws.list.getSnapshot().archivedSessionIds).toEqual(['s1'])
+    await runtime.dispose()
+  })
+
+  it('archives a Workspace\'s unarchived Sessions by default and honors a stub', async () => {
+    const runtime = await SlotTestRuntime.create()
+    const ws = runtime.workspaces
+    await ws.update((draft) => {
+      draft.items = [{ workspaceId: 'w1', path: '/w1', title: 'w1', sessionIds: ['a', 'b', 'c'], createdAt: '0', updatedAt: '0' }] as never
+      draft.archivedSessionIds = ['b'] as never
+      draft.pinnedSessionIds = ['a', 'z'] as never
+    })
+    await expect(ws.archiveAllSessions('w1' as WorkspaceId)).resolves.toEqual(['a', 'c'])
+    expect(ws.list.getSnapshot().archivedSessionIds).toEqual(['b', 'a', 'c'])
+    expect(ws.list.getSnapshot().pinnedSessionIds).toEqual(['z'])
+    await expect(ws.archiveAllSessions('missing' as WorkspaceId)).resolves.toEqual([])
+    ws.stub('archiveAllSessions', () => Promise.resolve(['x' as SessionId]))
+    await expect(ws.archiveAllSessions('w1' as WorkspaceId)).resolves.toEqual(['x'])
+    expect(ws.calls.map(c => c.method)).toEqual(['archiveAllSessions', 'archiveAllSessions', 'archiveAllSessions'])
     await runtime.dispose()
   })
 })

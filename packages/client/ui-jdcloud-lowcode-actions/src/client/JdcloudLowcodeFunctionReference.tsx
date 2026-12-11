@@ -1,5 +1,5 @@
 /** Inline presentation of one Host-confirmed JDCloud low-code function marker. */
-import { ReferenceChip } from '@deepseek-ai/dsh-client-ui-primitives'
+import { ReferenceChip } from '@deepseek-ai/dsh-client-ui-primitives/client'
 
 interface JdcloudLowcodeFunctionReferenceProps {
   readonly node: { readonly data: { readonly label: string } }

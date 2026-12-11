@@ -143,9 +143,7 @@ function createProfileLifecycleFixture(): ProfileLifecycleFixture {
   writeFileSync(join(profileDir, 'cordis.patch.yml'), '[]\n')
   const linkTarget = join(profileDir, 'node_modules', 'dsh-lifecycle-bundle')
   mkdirSync(join(profileDir, 'node_modules'), { recursive: true })
-  try {
-    rmSync(linkTarget, { recursive: true, force: true })
-  } catch { /* fresh dir */ }
+  rmSync(linkTarget, { recursive: true, force: true })
   // Copy-free: a package.json redirecting via a relative main is enough for require.resolve.
   mkdirSync(linkTarget, { recursive: true })
   for (const file of ['package.json', 'cordis.patch.yml', 'plugin.mjs']) {
@@ -651,6 +649,31 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
       expect(result).toEqual({ code: 0, stdout: cliVersion, stderr: '' })
     } finally {
       rmSync(project, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    { args: ['--version'], code: 0 },
+    { args: ['--help'], code: 0 },
+    { args: ['plugin', '--help'], code: 0 },
+    { args: ['--bogus'], code: 1 },
+    { args: ['plugin', '--profile', 'web', 'version-exemptions'], code: 0 },
+    { args: ['plugin', '--profile', 'web', 'version-exemptions', 'extra'], code: 1 },
+  ])('drains the event loop through beforeExit for $args', async ({ args, code }) => {
+    const home = mkdtempSync(join(tmpdir(), 'dsh-before-exit-'))
+    const hook = `data:text/javascript,${encodeURIComponent("process.once('beforeExit', (exitCode) => { process.stderr.write(`[beforeExit:${String(exitCode)}]`) })")}`
+    try {
+      const result = await execa(process.execPath, ['--import', hook, dshBin, ...args], {
+        input: '',
+        timeout: SPAWN_TIMEOUT_MS,
+        killSignal: 'SIGKILL',
+        reject: false,
+        env: { ...process.env, DSH_HOME: home },
+      })
+      expect(result.exitCode).toBe(code)
+      expect(result.stderr).toContain(`[beforeExit:${String(code)}]`)
+    } finally {
+      rmSync(home, { recursive: true, force: true })
     }
   })
 
@@ -1265,13 +1288,13 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
         ['deepseek-llm-api-extensions', '@deepseek-ai/dsh-deepseek-llm-api-extensions'],
         ['session-log-deepseek', '@deepseek-ai/dsh-session-log-deepseek'],
         ['plugin-package-inventory-deepseek', '@deepseek-ai/dsh-plugin-package-inventory-deepseek'],
+        ['deepseek-auth', '@deepseek-ai/dsh-deepseek-auth'],
         ['llm-deepseek', '@deepseek-ai/dsh-llm-deepseek-api-key'],
         ['sandbox', '@deepseek-ai/dsh-sandbox-local'],
         ['filesystem', '@deepseek-ai/dsh-fs-local'],
         ['attachment-local', '@deepseek-ai/dsh-attachment-local'],
         ['tool-fs', '@deepseek-ai/dsh-tool-fs'],
         ['working-directory', '@deepseek-ai/dsh-working-directory'],
-        ['tool-working-directory', '@deepseek-ai/dsh-tool-working-directory'],
         ['session-projection', '@deepseek-ai/dsh-session-projection'],
         ['token-meter', '@deepseek-ai/dsh-token-meter'],
         ['compaction-basic', '@deepseek-ai/dsh-compaction-basic'],
@@ -1283,11 +1306,11 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
         ['terminal-pwsh', '@deepseek-ai/dsh-terminal-bash'],
         ['timer', '@deepseek-ai/cordis-plugin-timer'],
         ['llm', '@deepseek-ai/dsh-llm'],
-        ['session', '@deepseek-ai/dsh-session'],
+        ['session', '@deepseek-ai/dsh-session-store'],
         ['session-title', '@deepseek-ai/dsh-session-title'],
         ['system-prompt', '@deepseek-ai/dsh-system-prompt'],
         ['tools', '@deepseek-ai/dsh-tools'],
-        ['tool-executor-native', '@deepseek-ai/dsh-tool-executor-native'],
+        ['tool-registry-native', '@deepseek-ai/dsh-tool-registry-native'],
         ['mcp-resources', '@deepseek-ai/dsh-mcp-resources'],
         ['agent', '@deepseek-ai/dsh-agent'],
         ['llm-retry', '@deepseek-ai/dsh-llm-retry'],
@@ -1296,6 +1319,7 @@ describe.skipIf(!existsSync(dshBin))('dsh BUILT bin (node lib/bin.js, no tsx)', 
         ['persistent-bash', '@deepseek-ai/dsh-tool-bash-persistent'],
         ['persistent-pwsh', '@deepseek-ai/dsh-tool-pwsh-persistent'],
         ['sessions', '@deepseek-ai/dsh-session-persistence-jsonl'],
+        ['session-data-persisted', '@deepseek-ai/dsh-session-data-persisted'],
         ['session-checkpoint-policy', '@deepseek-ai/dsh-session-checkpoint-policy'],
       ])
       expect(stdout).toContain('# == @deepseek-ai/dsh-sdk-minimal')

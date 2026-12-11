@@ -9,6 +9,9 @@
   ],
   "references": [
     {
+      "path": "../../fs/fs"
+    },
+    {
       "path": "../../util/brand"
     },
     {
@@ -22,6 +25,9 @@
     },
     {
       "path": "../../core/session"
+    },
+    {
+      "path": "../../core/session-store"
     },
     {
       "path": "../../core/agent"

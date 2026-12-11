@@ -1,6 +1,6 @@
 /** Permanent Session deletion requires confirmation outside the dismissible row menu. */
-import { useState } from 'react'
-import { Button, IconTrashOutlineRegular, MenuItemButton, Modal } from '@deepseek-ai/dsh-client-ui-primitives'
+import { useCallback, useState } from 'react'
+import { Button, IconTrashOutlineRegular, MenuItemButton, Modal } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type {
   DeleteSessionInjected, SessionDeleteConfirmProps, SessionMenuItemProps, SessionRowOwnerProps,
 } from '../contract/slots.ts'
@@ -16,12 +16,14 @@ export function DeleteSessionMenuItem({
 }: SessionMenuItemProps<DeleteSessionInjected>) {
   const [, setMenuOpen] = useMenuOpenState()
   const allowed = useSessionAccess(sessionId, 'session/delete')
+  const openDelete = useCallback(() => {
+    setMenuOpen(false)
+    requestSessionDelete(sessionId, displayTitle)
+  }, [displayTitle, requestSessionDelete, sessionId, setMenuOpen])
+
   if (!allowed) return null
   return (
-    <MenuItemButton danger separatorBefore icon={<IconTrashOutlineRegular size={14} />} onSelect={() => {
-      setMenuOpen(false)
-      requestSessionDelete(sessionId, displayTitle)
-    }}>
+    <MenuItemButton danger separatorBefore icon={<IconTrashOutlineRegular size={14} />} onSelect={openDelete}>
       {t('menu.deleteSession')}
     </MenuItemButton>
   )
@@ -44,8 +46,8 @@ function DeleteForm({ request, deleteSession, settleSessionDelete, t }: SessionD
 }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const close = () => { if (!busy) settleSessionDelete() }
-  const confirm = () => {
+  const close = useCallback(() => { if (!busy) settleSessionDelete() }, [busy, settleSessionDelete])
+  const confirm = useCallback(() => {
     if (busy) return
     setBusy(true)
     setError(null)
@@ -53,7 +55,7 @@ function DeleteForm({ request, deleteSession, settleSessionDelete, t }: SessionD
       setBusy(false)
       setError(reason instanceof Error ? reason.message : t('delete.session.failed'))
     })
-  }
+  }, [busy, deleteSession, request.sessionId, settleSessionDelete, t])
   return (
     <Modal open onClose={close} closeLabel={t('close')} title={t('menu.deleteSession')}
       description={t('delete.session.desc', { title: request.displayTitle || t('session.untitled') })}

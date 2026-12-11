@@ -21,6 +21,7 @@ import {
   SkillError,
   type SkillInvocationSource,
   type SkillSummary,
+  type SkillViewOptions,
 } from '@deepseek-ai/dsh-skill'
 
 export const name = 'tool-skill'
@@ -65,11 +66,14 @@ function catalogSourceEntries(
 export interface Config {
   /** Maximum normalized description length rendered in the session catalog; minimum 3. */
   catalogDescriptionMaxLength?: number
+  /** Exact skill names omitted from this tool's catalog, named loads and user invocations. */
+  excludedSkills?: string[]
 }
 
 /** Validate and default the model-facing skill catalog configuration. */
 export const Config: z<Config> = z.object({
   catalogDescriptionMaxLength: z.number().default(DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH),
+  excludedSkills: z.array(z.string()).default([]),
 })
 
 /**
@@ -82,8 +86,23 @@ export function apply(ctx: Context, config: Config = {}): void {
   const catalogDescriptionMaxLength = config.catalogDescriptionMaxLength ?? DEFAULT_CATALOG_DESCRIPTION_MAX_LENGTH
   assertPositiveInteger('catalogDescriptionMaxLength', catalogDescriptionMaxLength, 3)
 
+  const excludedSkills = new Set(config.excludedSkills)
+  for (const name of excludedSkills) {
+    if (!isSkillName(name)) throw new RangeError(`invalid excluded skill name "${name}"`)
+  }
+
+  // Project skills come from the checkout the agent's tool calls target. The agent is its own scope
+  // key, so the lookup resolves the layered registry exactly as this agent's composition sees it.
+  const lookupFor = async (agent: Agent, signal: AbortSignal): Promise<SkillViewOptions> => {
+    const environment = ctx.workingDirectory.environment(agent.session)
+    return environment === undefined
+      ? { cwd: await ctx.workingDirectory.ensure(agent, signal), signal, scope: agent }
+      : { cwd: environment.cwd, environment: environment.id, signal, scope: agent }
+  }
+
   const skillTool = defineTool({
     name: 'skill',
+    environment: 'independent',
     description: 'Load the full instructions for a skill. Call it before acting on a task that names or clearly matches a skill in the session skill catalog.',
     parameters: {
       name: { type: 'string', required: true, description: 'The exact skill name from the available skills list.' },
@@ -132,12 +151,9 @@ export function apply(ctx: Context, config: Config = {}): void {
       if (!isSkillName(args.name)) {
         throw new ToolArgsError([`invalid skill name "${args.name}"`])
       }
-      // The agent is its own scope key, so the lookup resolves the layered
-      // registry exactly as this agent's composition sees it.
-      const cwd = exec.agent === undefined ? undefined : await ctx.workingDirectory.ensure(exec.agent, exec.signal)
-      const lookup = { cwd, signal: exec.signal, scope: exec.agent }
+      const lookup = exec.agent === undefined ? { signal: exec.signal } : await lookupFor(exec.agent, exec.signal)
       const summary = (await ctx.skills.list(lookup)).find(skill => skill.name === args.name)
-      if (!summary) {
+      if (!summary || excludedSkills.has(args.name)) {
         throw new SkillError(`skill "${args.name}" is unknown or no longer available`, 'SKILL_NOT_FOUND')
       }
       if (!isModelInvocable(summary)) {
@@ -185,10 +201,10 @@ export function apply(ctx: Context, config: Config = {}): void {
   ): Promise<PreStepDecision> => {
     const decision = await next()
     if (decision.kind === 'reject') return decision
-    const names = invokedSkillNames(messages)
+    const names = invokedSkillNames(messages).filter(name => !excludedSkills.has(name))
     if (names.length === 0) return decision
     signal.throwIfAborted()
-    const lookup = { cwd: await ctx.workingDirectory.ensure(agent, signal), signal, scope: agent }
+    const lookup = await lookupFor(agent, signal)
     const injections: UserMessage[] = []
     for (const name of names) {
       const skill = await ctx.skills.get(name, lookup)
@@ -208,13 +224,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     return { ...decision, messages: [...decision.messages, ...injections] }
   })
 
-  // Register after the tool so reverse teardown removes guidance first. Exact definition
-  // identity prevents a scoped shadow merely named `skill` from inheriting this catalog.
-  //
-  // The comparison is against the definition this plugin registered, not against
-  // a lookup of its own name: `register()` files into the CALLING context's
-  // scope, so a plugin mounted inside an agent preset registers for that agent
-  // alone and an unscoped lookup correctly finds nothing.
+  // Register after the tool so reverse teardown removes guidance first. The listener shares the
+  // tool's registration scope: every Agent under it receives the catalog, including one whose
+  // scope restricts or shadows the tool.
   ctx.on('agent/pre-step', async (
     { agent, signal },
     next,
@@ -222,12 +234,9 @@ export function apply(ctx: Context, config: Config = {}): void {
     const decision = await next()
     if (decision.kind === 'reject') return decision
     signal.throwIfAborted()
-    const toolVisible = ctx.tools.get(skillTool.name, agent) === skillTool
-    const snapshot = toolVisible
-      ? await ctx.skills.snapshot({ cwd: await ctx.workingDirectory.ensure(agent, signal), signal, scope: agent })
-      : { skills: [], complete: true }
+    const snapshot = await ctx.skills.snapshot(await lookupFor(agent, signal))
     signal.throwIfAborted()
-    const skills = snapshot.skills.filter(isModelInvocable)
+    const skills = snapshot.skills.filter(skill => isModelInvocable(skill) && !excludedSkills.has(skill.name))
     const entries = catalogSourceEntries(skills, catalogDescriptionMaxLength)
     const incomplete = !snapshot.complete
     const digest = digestCatalogEntries(entries, incomplete)

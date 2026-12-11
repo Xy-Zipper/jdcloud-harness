@@ -1,9 +1,10 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 /** Project creation goes through the actual tool pipeline even without a frontend. */
 import { Context } from '@deepseek-ai/cordis'
 import { ToolCallId } from '@deepseek-ai/dsh-llm'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import ToolRuntime, { defineTool } from '@deepseek-ai/dsh-tools'
 import { afterEach, expect, it, vi } from 'vitest'
 
@@ -21,9 +22,10 @@ const tenantId = 'b'.repeat(24)
 async function setup(points: unknown = '20') {
   const ctx = new Context()
   roots.push(ctx)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeExecutor)
+  await ctx.plugin(NativeRegistry)
   const write = vi.fn(async () => 'created')
   ctx.tools.register(defineTool({
     name: 'jdcloud_lowcode_create',

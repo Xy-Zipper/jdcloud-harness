@@ -11,10 +11,11 @@ import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import { ApplicationApproval, selectApplicationApproval } from './ApplicationApproval.tsx'
 import { PermissionController } from './controller.ts'
+import { readNativePlatforms } from './native-provider.ts'
 import { PermissionPanel, PermissionSetup, PermissionToast } from './PermissionPanel.tsx'
 import { en, ja, es, fr, de, ru, pt, NS, zh, type CuaPermissionLocaleKey } from './locales.ts'
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Native permission controls and application consent. */
     cuaPermissions: CuaPermissionLocaleKey
@@ -32,9 +33,13 @@ export const inject = ['remote', 'slots', 'locale', 'configForms']
  */
 export async function mountCuaPermissions(ctx: Context, contribution: TypertRemoteContribution): Promise<() => Promise<void>> {
   const transport = ctx.plugin(async (owner) => { await owner.remote.$mount(contribution) })
-  const ui = ctx.inject(['remote.cuaAccess', 'slots', 'locale'], (ctx) => {
+  const ui = ctx.inject(['remote.cuaAccess', 'remote.pluginInventory', 'slots', 'locale'], (ctx) => {
     ctx.effect(() => ctx.locale.register(NS, { en, zh, ja, es, fr, de, ru, pt }))
-    const controller = new PermissionController(ctx.remote.cuaAccess, () => ctx.locale.getSnapshot().active)
+    const controller = new PermissionController(ctx.remote.cuaAccess, () => ctx.locale.getSnapshot().active, async () => {
+      const result = await readNativePlatforms(ctx.remote.pluginInventory)
+      if (!result.ok) return result
+      return { ok: true, value: result.value.includes('windows') }
+    })
     const face = controller.face()
     ctx.slots.inject('conversation.composer', () => ctx.slots.register({
       name: 'conversation.composer', priority: -1, locale: NS,
@@ -50,15 +55,14 @@ export async function mountCuaPermissions(ctx: Context, contribution: TypertRemo
         return () => { unsubscribe(); controller.setChanging(false) }
       })
     })
-    const preset = ctx.configForms.get<{ default: string; selectedDefault?: string }>('agent-preset-registry')
+    const inputForm = ctx.configForms.get<{ blockSystemInput: boolean }>('ui-cua')
     const settings = {
       ...face,
-      hooks: { ...face.hooks, cuaDefaultPreset: preset },
-      setPtcDefault: () => preset.set('selectedDefault', 'ptc'),
-      setPersistentPtc: async () => {
-        const result = await ctx.remote.cuaAccess.enablePersistentPtc(); if (!result.ok) throw result.error
+      hooks: { ...face.hooks, cuaInputPreference: inputForm },
+      setSystemInputBlocked: async (blocked: boolean) => {
+        const saved = await inputForm.set('blockSystemInput', blocked)
         face.refresh()
-        return true
+        return saved
       },
     }
     ctx.effect(() => () => controller.dispose())

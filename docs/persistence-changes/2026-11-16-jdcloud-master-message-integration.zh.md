@@ -9,7 +9,7 @@ kind: persistence-change
 
 ## 概述
 
-将 JDCloud 低代码消息来源接入 master 分支的完整消息联合类型。
+在 V4 消息类型中登记 JDCloud 低代码消息来源，同时保留 SDK 时区和系统段落准入信息。
 
 ## 目录
 
@@ -27,32 +27,32 @@ id: 2026-11-16-jdcloud-master-message-integration
 baseline: false
 changes:
   - root: "event:agent/inbox/spliced"
-    previous: "2026-11-05-timeline-priority-notice"
-    after: "12cf9bbb6b1f8f547b6d80c7394aef0d95bdc0eeec0f5e17e16e500e1c8747da"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "c4f224ac988bb5cd03499b420cfe5fcf9de86ec380d9aeaa5c0444798205970a"
     decision: same-version
   - root: "event:developer/message"
-    previous: "2026-11-05-timeline-priority-notice"
-    after: "c253de0c277e0e48f18a0214c0e38cd7ba2dcc7711524674d871f9b107c9fd5c"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "53a944d943a3a9fe41babc5123f59dfc3d87bba376ab66baf06bd0dabbc0c236"
     decision: same-version
   - root: "event:session/title-llm-request"
-    previous: "2026-11-05-timeline-priority-notice"
-    after: "15f6e5fdb0bb5845a669c5a7117ec542a068a3e4aa811692ebd792fbe32f317b"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "287ede7ace7a4f30cac703f0f5919bafdc0a0e8ec0fa4a236d7fd862701f9a61"
     decision: same-version
   - root: "event:user/message"
-    previous: "2026-11-05-timeline-priority-notice"
-    after: "f262c747f1254e5f506ecb7b63cc88fd51f47f5071f63d3480bf6eacfa31d249"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "94f80df075bbe9714903c656ec7985a06a8dd1284ee180a64ae7e70e4d33bd1d"
     decision: same-version
 ```
 
 <a id="compatibility"></a>
 ## 兼容性
 
-合并后的声明保留 jdcloud-lowcode kind、plugin 字符串与既有 ContextFormed 分支。用户消息、开发者消息、收件箱条目和标题模型请求的已记录含义不变。新读取器保留所有历史 JDCloud form；已理解该来源的旧读取器继续解释原有字段，通用来源消费者保留未知来源而不会把它作为用户命令执行。Session 编码与写入版本仍为 V4；此记录确认合并后的声明，不替换任何已提交的历史代际。
+JDCloud 消息保留 jdcloud-lowcode 来源类型、plugin 字段，以及用于快照和通知的现有 ContextFormed 形式。当前 V4 读取器接受由插件定义的来源类型，即使未加载相应插件也会保留其字段。该来源与人工用户来源独立。SDK 用户时区仍为可选字段。Session 格式保持 V4，已有日志无需重写。
 
 <a id="verification"></a>
 ## 验证
 
-pnpm run build：全部 10 项检查通过。定向业务回归中的 JDCloud 认证、低代码与 bundle 测试通过；外部 API 和媒体复查通过 101 个测试。浏览器回归全部四个用例通过，覆盖租户控件、低代码选择、仅管理员可选模型，以及独立的设置按钮。
+Vitest 定向验证通过 157 个用例，覆盖 V4 归因及来源读取、JDCloud 低代码行为和 SDK 时区。构建及汇总类型检查通过。JDCloud 浏览器验证通过全部 6 个用例。
 
 <a id="dev-note"></a>
 ## 开发备注

@@ -1,7 +1,12 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
+import { TestSessionQuery } from '../../subagent/tests/test-session-query.ts'
 import { mountWorkingDirectoryFixture } from '../../subagent/tests/working-directory-fixture.ts'
-import { describe, expect, it, vi } from 'vitest'
+import { describe, expect, it, onTestFinished, vi } from 'vitest'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ReasoningEffortId, ToolCallId } from '@deepseek-ai/dsh-llm/types'
@@ -10,11 +15,15 @@ import ToolRuntime from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import SubagentRuntime, { resolveChildAgentOptions } from '@deepseek-ai/dsh-subagent'
 import type { SubagentStartRequest } from '@deepseek-ai/dsh-subagent'
-import { Session, type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import type { Session as SessionInterface } from '@deepseek-ai/dsh-session'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { MockAdapter } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import * as mock from './scripted-provider.ts'
 import * as tool from '../src/index.ts'
+import SubagentModelSelectionConfig from '../src/model-selection-settings.ts'
 import {
   assertAllowedModelRoutes,
   assertAllowedModelSelection,
@@ -30,27 +39,215 @@ const REASONING = {
   defaultEffort: brandString<ReasoningEffortId>('high'),
 } as const
 
-function parentWithRoute(
-  options: Agent['options'] = {
-    provider: 'alpha',
-    model: 'parent-model',
-    reasoningEffort: brandString<ReasoningEffortId>('high'),
-  },
-): Agent {
+const PARENT_MODEL = { provider: 'alpha', model: 'parent-model', reasoningEffort: brandString<ReasoningEffortId>('high') }
+
+async function parentWithRoute(
+  ctx: Context,
+  options: Agent['options'] = PARENT_MODEL,
+): Promise<Agent> {
   const id = brandString<SessionId>('parent-with-route')
-  return { id, options, session: Session.create(id) } as unknown as Agent
+  const fixtureCtx = ctx.isolate('sessionData')
+  await fixtureCtx.plugin(MemorySessionDataService)
+  return {
+    id, options, session: await createUnpublishedSession(fixtureCtx, { id }) as SessionInterface,
+    model: {
+      current: () => options.provider === undefined || options.model === undefined
+        ? undefined
+        : {
+          provider: options.provider, model: options.model,
+          ...options.reasoningEffort === undefined ? {} : { reasoningEffort: options.reasoningEffort },
+        },
+    },
+  } as Agent
 }
 
 describe('dsh-tool-subagent model selection', () => {
-  it('rejects empty route ids at the configuration boundary', () => {
-    expect(() => { assertAllowedModelRoutes([{ provider: '', model: 'model' }]) })
-      .toThrow('requires non-empty provider and model ids')
-    expect(() => { assertAllowedModelRoutes([{ provider: 'provider', model: '' }]) })
-      .toThrow('requires non-empty provider and model ids')
-    expect(() => { assertAllowedModelRoutes({ provider: 'provider', model: 'model' }) })
-      .toThrow('requires an array of routes')
-    expect(() => { assertAllowedModelRoutes([{ provider: 1, model: 'model' }]) })
-      .toThrow('requires non-empty provider and model ids')
+  async function localTool(
+    agentOptions?: Agent['options'],
+    supportsOverrides = true,
+    agentRouteDefaults?: Readonly<{ provider: string; model: string }>,
+  ) {
+    const ctx = await setup({
+      provider: 'local', withModelSelection: supportsOverrides, parentAgentOptions: PARENT_MODEL,
+      ...agentOptions === undefined ? {} : { agentOptions },
+    })
+    const root = await mkdtemp(join(tmpdir(), 'dsh-child-model-'))
+    onTestFinished(async () => {
+      try { await ctx.fiber.dispose() } finally {
+        await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
+      }
+    })
+    await ctx.plugin(JsonlSessionPersistence, { root })
+    await ctx.plugin(TestSessionQuery)
+    const prepare = vi.fn(async () => ({}))
+    ctx.subagents.registerProvider({
+      name: 'local',
+      capabilities: { agentOptions: supportsOverrides, agentPreset: false, outputSchema: true, depthLimit: true },
+      inheritsParentContext: false,
+      ...agentRouteDefaults === undefined ? {} : { agentRouteDefaults },
+      prepareContinuable: prepare,
+    })
+    const adapter = new MockAdapter(['hang'], REASONING)
+    ctx.llm.registerAdapter(['alpha'], adapter)
+    return { ctx, parent: modelSelectionSetupAgent(ctx), prepare, adapter }
+  }
+
+  async function childFromResult(ctx: Context, result: Awaited<ReturnType<typeof callSubagent>>): Promise<Agent> {
+    expect(result.isError, text(result)).toBe(false)
+    const match = /^started subagent (\S+)$/.exec(text(result))
+    expect(match).not.toBeNull()
+    const childId = await ctx.subagents.resolveName(modelSelectionSetupAgent(ctx), match![1]!, new AbortController().signal)
+    const child = ctx.agents.get(childId)
+    expect(child).toBeDefined()
+    return child!
+  }
+
+  it('inherits the current model and retains configured output controls', async () => {
+    const { ctx, parent } = await localTool({ maxTokens: 321 })
+    parent.model.select({ provider: 'alpha', model: 'selected-model' })
+    const child = await childFromResult(ctx, await callSubagent(ctx, { description: 'local route', prompt: 'work' }))
+    expect(child.model.current()).toEqual({ provider: 'alpha', model: 'selected-model' })
+    expect(child.options.maxTokens).toBe(321)
+    expect(child.session.snapshotEvents().find(event => event.type === 'model/selection')?.data)
+      .toEqual({ provider: 'alpha', model: 'selected-model' })
+  })
+
+  it('keeps the local choice fixed when the parent changes during route preflight', async () => {
+    const { ctx, parent, prepare, adapter } = await localTool()
+    const entered = Promise.withResolvers<undefined>()
+    const release = Promise.withResolvers<undefined>()
+    vi.spyOn(adapter, 'resolveModel').mockImplementation(async (provider, model) => {
+      entered.resolve(undefined)
+      await release.promise
+      return { provider, id: model, name: model, reasoning: REASONING }
+    })
+    const calling = callSubagent(ctx, {
+      description: 'selected child', prompt: 'work', provider: 'alpha', model: 'selected-model',
+    })
+    try {
+      await entered.promise
+      expect(prepare).not.toHaveBeenCalled()
+      parent.model.select({ provider: 'alpha', model: 'selected-model', reasoningEffort: brandString<ReasoningEffortId>('high') })
+      release.resolve(undefined)
+      const child = await childFromResult(ctx, await calling)
+      expect(child.model.current()).toEqual({ provider: 'alpha', model: 'selected-model' })
+      expect(child.session.snapshotEvents().find(event => event.type === 'model/selection')?.data)
+        .toEqual({ provider: 'alpha', model: 'selected-model' })
+    } finally {
+      release.resolve(undefined)
+      await calling
+    }
+  })
+
+  it('allows inherited models when the local provider does not support overrides', async () => {
+    const { ctx, prepare } = await localTool(undefined, false)
+    const child = await childFromResult(ctx, await callSubagent(ctx, { description: 'inherited child', prompt: 'work' }))
+    expect(child.model.current()).toEqual(PARENT_MODEL)
+    expect(prepare).toHaveBeenCalledOnce()
+  })
+
+  it('applies configured overrides over backend defaults without retaining the parent route effort', async () => {
+    const { ctx } = await localTool(
+      { model: 'configured-model', maxTokens: 321 }, true, { provider: 'alpha', model: 'child-model' },
+    )
+    const child = await childFromResult(ctx, await callSubagent(ctx, { description: 'configured child', prompt: 'work' }))
+    expect(child.model.current()).toEqual({ provider: 'alpha', model: 'configured-model' })
+    expect(child.options.maxTokens).toBe(321)
+  })
+
+  it('validates direct local overrides before provider preparation', async () => {
+    const { ctx, parent, prepare } = await localTool()
+    await expect(ctx.subagents.startActivation({
+      provider: 'local', parent, label: 'invalid model', prompt: [], delivery: 'caller',
+      agentOptions: { provider: 'missing', model: 'unavailable' }, signal: new AbortController().signal,
+    })).rejects.toMatchObject({ name: 'LlmError', code: 'NO_ADAPTER' })
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  it('reports an unsupported local effort as the tool preflight reports it for other providers', async () => {
+    const args = { description: 'invalid effort', prompt: 'work', provider: 'alpha', model: 'selected-model', reasoning_effort: 'xhigh' }
+    const { ctx: localCtx, prepare } = await localTool()
+    const local = await callSubagent(localCtx, args)
+    const otherCtx = await setup({ provider: 'mock', withModelSelection: true, parentAgentOptions: PARENT_MODEL })
+    otherCtx.llm.registerAdapter(['alpha'], new MockAdapter([], REASONING))
+    const other = await callSubagent(otherCtx, args)
+    expect(local.error?.info).toEqual({ name: 'LlmError', code: 'UNSUPPORTED_REASONING_EFFORT' })
+    expect(text(local)).toBe('Error: provider "alpha" model "selected-model" does not support reasoning effort "xhigh"')
+    expect({ info: local.error?.info, text: text(local) }).toEqual({ info: other.error?.info, text: text(other) })
+    expect(prepare).not.toHaveBeenCalled()
+  })
+
+  it.each([
+    { routes: [{ provider: '', model: 'model' }] },
+    { routes: [{ provider: 'provider', model: '' }] },
+    { routes: { provider: 'provider', model: 'model' } },
+    { routes: [{ provider: 1, model: 'model' }] },
+  ])('classifies malformed route settings (%j)', ({ routes }) => {
+    expect(() => { assertAllowedModelRoutes(routes) }).toThrow(expect.objectContaining({
+      name: 'SubagentError', code: 'INVALID_MODEL_SELECTION_SETTINGS',
+    }))
+  })
+
+  it.each([true, false])('isolates invalid Host settings from ordinary delegation (modelSelection=%s)', async (modelSelection) => {
+    for (const allowedModels of [[], [
+      { provider: 'alpha', model: 'parent-model' },
+      { provider: 'alpha', model: 'parent-model' },
+    ]]) {
+      let starts = 0
+      const ctx = await setup({ provider: 'mock', modelSelection, modelDiscovery: true }, {
+        onStart: () => { starts += 1 },
+      })
+      await ctx.plugin(SubagentModelSelectionConfig, { enabled: true, allowedModels })
+
+      const ordinary = await callSubagent(ctx, { description: 'default route', prompt: 'do it' })
+      expect(ordinary.isError).toBe(false)
+      expect(starts).toBe(1)
+
+      const selected = await callSubagent(ctx, {
+        description: 'selected route', prompt: 'do it', provider: 'alpha', model: 'parent-model',
+      })
+      expect(selected.isError).toBe(true)
+      expect(selected.error?.info).toEqual({
+        name: 'SubagentError',
+        code: modelSelection ? 'INVALID_MODEL_SELECTION_SETTINGS' : 'MODEL_SELECTION_DISABLED',
+      })
+      const discovered = await executeToolFixture(ctx, {
+        signal: new AbortController().signal,
+        callId: brandString<ToolCallId>('invalid-settings-discovery'),
+        name: 'list_subagent_models',
+        arguments: {},
+        agent: modelSelectionSetupAgent(ctx),
+      })
+      expect(discovered.isError).toBe(true)
+      expect(discovered.error?.info).toEqual({ name: 'SubagentError', code: 'INVALID_MODEL_SELECTION_SETTINGS' })
+      expect(starts).toBe(1)
+    }
+  })
+
+  it('uses the parent route when disabled Host settings retain duplicate routes', async () => {
+    let starts = 0
+    const parentRoute = { provider: 'alpha', model: 'parent-model' }
+    const ctx = await setup({
+      provider: 'mock', modelSelection: true, modelDiscovery: true, parentAgentOptions: parentRoute,
+    }, { onStart: () => { starts += 1 } })
+    await ctx.plugin(SubagentModelSelectionConfig, {
+      enabled: false,
+      allowedModels: [parentRoute, parentRoute],
+    })
+    ctx.llm.registerAdapter(['alpha'], new MockAdapter([]))
+
+    const selected = await callSubagent(ctx, { description: 'parent route', prompt: 'do it', ...parentRoute })
+    expect(selected.isError).toBe(false)
+    expect(starts).toBe(1)
+    const discovered = await executeToolFixture(ctx, {
+      signal: new AbortController().signal,
+      callId: brandString<ToolCallId>('disabled-settings-discovery'),
+      name: 'list_subagent_models',
+      arguments: parentRoute,
+      agent: modelSelectionSetupAgent(ctx),
+    })
+    expect(discovered.isError).toBe(false)
+    expect(text(discovered)).toContain('parent-model')
   })
 
   it('checks complete explicit routes against Session authorization or the current parent route', () => {
@@ -70,6 +267,13 @@ describe('dsh-tool-subagent model selection', () => {
     }).toThrow('explicit selection is limited to the parent route')
   })
 
+  it('points route rejections to list_subagent_models, if available', () => {
+    const parent = { provider: 'alpha', model: 'parent-model' }
+    const other = { provider: 'openai', model: 'other-model' }
+    expect(() => { assertAllowedModelSelection(undefined, parent, other) })
+      .toThrow('explicit selection is limited to the parent route. Call `list_subagent_models`, if available, to see the routes you may select.')
+  })
+
   it('leaves deployment or parent defaults outside the allowlist usable when the call selects nothing', async () => {
     let starts = 0
     const ctx = await setup(
@@ -77,10 +281,7 @@ describe('dsh-tool-subagent model selection', () => {
       { onStart: () => { starts += 1 } },
     )
     const parent = modelSelectionSetupAgent(ctx)
-    ;(parent as { options: Agent['options'] }).options = {
-      provider: 'deployment-provider',
-      model: 'deployment-model',
-    }
+    parent.model.select({ provider: 'deployment-provider', model: 'deployment-model' })
 
     const result = await callSubagent(ctx, { description: 'default route', prompt: 'do it' })
 
@@ -90,10 +291,9 @@ describe('dsh-tool-subagent model selection', () => {
   it('exposes Session-authorized route fields and discovery when selection is enabled', async () => {
     const ctx = await setup({ provider: 'mock', withModelSelection: true })
     const agent = modelSelectionSetupAgent(ctx)
-    const schema = ctx.tools.schemas(agent).find(entry => entry.name === 'subagent')!
+    const schema = ctx.tools.getAll(agent).find(entry => entry.name === 'subagent')!
     const props = (schema.parameters as { properties?: Record<string, unknown> }).properties ?? {}
     expect(Object.keys(props).sort()).toEqual([
-      'cwd',
       'description',
       'model',
       'name',
@@ -125,9 +325,9 @@ describe('dsh-tool-subagent model selection', () => {
 
   it('hides and rejects route fields without modelSelection', async () => {
     const ctx = await setup({ provider: 'mock', parentAgentOptions: { provider: 'alpha', model: 'parent-model' } })
-    const schema = ctx.tools.schemas().find(entry => entry.name === 'subagent')!
+    const schema = ctx.tools.getAll().find(entry => entry.name === 'subagent')!
     const props = (schema.parameters as { properties?: Record<string, unknown> }).properties ?? {}
-    expect(Object.keys(props).sort()).toEqual(['cwd', 'description', 'name', 'prompt'])
+    expect(Object.keys(props).sort()).toEqual(['description', 'name', 'prompt'])
     expect(schema.description).not.toContain('list_subagent_models')
     expect(ctx.tools.get('list_subagent_models')).toBeUndefined()
 
@@ -142,22 +342,30 @@ describe('dsh-tool-subagent model selection', () => {
     }
   })
 
-  it('shows discovery guidance only while its tool is visible, regardless of mount order', async () => {
-    const ctx = await setup({ provider: 'mock', modelSelection: true })
-    const agent = modelSelectionSetupAgent(ctx)
-    const descriptions = () => ctx.tools.schemas(agent).map(schema => schema.description).join('\n')
-    const guidance = 'Query when choosing an explicit child route or reasoning effort'
-    expect(descriptions()).not.toContain(guidance)
-    expect(descriptions()).not.toContain('list_subagent_models')
+  it('tells the model when to set route fields and where provider ids come from', async () => {
+    const routeDescriptions = (ctx: Awaited<ReturnType<typeof setup>>, name: string) => {
+      const schema = ctx.tools.getAll(modelSelectionSetupAgent(ctx)).find(entry => entry.name === name)!
+      const props = (schema.parameters as { properties: Record<string, { description: string }> }).properties
+      return { tool: schema.description, provider: props['provider']!.description, effort: props['reasoning_effort']!.description }
+    }
+    const providerHint = 'LLM provider id for the subagent. Set it with `model` only when the task requires a specific model.'
+    const owner = await setup({ provider: 'mock', withModelSelection: true })
+    expect(routeDescriptions(owner, 'subagent')).toEqual({
+      tool: expect.not.stringContaining('reasoning_effort') as string,
+      provider: providerHint + ' Use a provider id listed by `list_subagent_models`.',
+      effort: 'Reasoning effort id; requires `provider` and `model`. Omit to use that model\'s default effort.',
+    })
+    expect(owner.tools.get('list_subagent_models', modelSelectionSetupAgent(owner))?.description).toBe(
+      'Inspect the routes available for explicit subagent model selection. No arguments: authorized providers. '
+      + '`provider`: that provider\'s authorized models. `provider` + `model`: that model and its reasoning efforts.',
+    )
 
-    const discovery = await ctx.plugin(tool, { provider: 'mock', toolName: 'discovery_subagent', modelDiscovery: true })
-    expect(descriptions()).toContain(guidance)
-    const restore = agent.ctx.tools.restrict({ deny: ['list_subagent_models'] })
-    expect(descriptions()).not.toContain(guidance)
-    restore()
-    expect(descriptions()).toContain(guidance)
-    await discovery.dispose()
-    expect(descriptions()).not.toContain(guidance)
+    const selectionOnly = await setup({ provider: 'mock', modelSelection: true })
+    expect(routeDescriptions(selectionOnly, 'subagent').provider).toBe(providerHint)
+    const configured = await setup({
+      provider: 'mock', modelSelection: true, agentOptions: { provider: 'alpha', model: 'configured-model' },
+    })
+    expect(routeDescriptions(configured, 'subagent').provider).toBe(providerHint)
   })
 
   it.each(['configured', 'provider'] as const)('rejects effort-only selection despite %s route defaults', async (source) => {
@@ -188,9 +396,9 @@ describe('dsh-tool-subagent model selection', () => {
       parentAgentOptions: { provider: 'alpha', model: 'parent-model' },
     })
     const agent = modelSelectionSetupAgent(ctx)
-    const schema = ctx.tools.schemas(agent).find(entry => entry.name === 'subagent')!
+    const schema = ctx.tools.getAll(agent).find(entry => entry.name === 'subagent')!
     const props = (schema.parameters as { properties?: Record<string, unknown> }).properties ?? {}
-    expect(Object.keys(props).sort()).toEqual(['cwd', 'description', 'model', 'name', 'prompt', 'provider', 'reasoning_effort'])
+    expect(Object.keys(props).sort()).toEqual(['description', 'model', 'name', 'prompt', 'provider', 'reasoning_effort'])
     expect(schema.description).not.toContain('list_subagent_models')
     expect(schema.description).not.toContain('Changing the route can prevent provider-side reuse')
     expect(ctx.tools.get('list_subagent_models', agent)).toBeDefined()
@@ -202,8 +410,22 @@ describe('dsh-tool-subagent model selection', () => {
       model: 'fast-model',
     })
     expect(result.isError).toBe(true)
-    expect(text(result)).toContain('is not allowed for this Session')
+    expect(text(result)).toContain('is not allowed by the current subagent model selection setting')
+    expect(text(result)).toContain('Call `list_subagent_models`, if available, to see the routes you may select.')
     expect(result.error?.info).toEqual({ name: 'SubagentError', code: 'MODEL_ROUTE_NOT_ALLOWED' })
+  })
+
+  it('qualifies the discovery hint for an Agent whose list_subagent_models is restricted', async () => {
+    const ctx = await setup({ provider: 'mock', modelSelection: true, modelDiscovery: true, parentAgentOptions: { provider: 'alpha', model: 'parent-model' } })
+    const agent = modelSelectionSetupAgent(ctx)
+    expect(ctx.tools.get('list_subagent_models', agent)).toBeDefined()
+    agent.ctx.tools.restrict({ deny: ['list_subagent_models'] })
+    expect(ctx.tools.get('list_subagent_models', agent)).toBeUndefined()
+    for (const selection of [{ provider: 'alpha', model: 'fast-model' }, { provider: 'alpha' }]) {
+      const result = await callSubagent(ctx, { description: 'forced route', prompt: 'do it', ...selection })
+      expect(result.isError).toBe(true)
+      expect(text(result)).toContain('Call `list_subagent_models`, if available, to see the routes you may select.')
+    }
   })
 
   it('discovers only the parent route without a Session policy and permits its explicit route and effort', async () => {
@@ -212,7 +434,7 @@ describe('dsh-tool-subagent model selection', () => {
       provider: 'mock',
       withModelSelection: true,
       hostSelectionEnabled: false,
-      parentAgentOptions: parentWithRoute().options,
+      parentAgentOptions: PARENT_MODEL,
     }, { onStart: (request) => { requests.push(request) } })
     ctx.llm.registerAdapter(['alpha', 'other-provider'], new MockAdapter([], REASONING))
     const parent = modelSelectionSetupAgent(ctx)
@@ -265,7 +487,7 @@ describe('dsh-tool-subagent model selection', () => {
     }, { onStart: (request) => { requests.push(request) } })
     ctx.llm.registerAdapter(['alpha'], new MockAdapter([], REASONING))
     const parent = modelSelectionSetupAgent(ctx)
-    ;(parent as { options: Agent['options'] }).options = parentWithRoute().options
+    parent.model.select(PARENT_MODEL)
 
     const selected = await callSubagent(ctx, {
       description: 'route work',
@@ -303,7 +525,7 @@ describe('dsh-tool-subagent model selection', () => {
   ])('rejects reasoning effort without a complete explicit route: %j', async (route) => {
     const start = vi.fn()
     const ctx = await setup({
-      provider: 'mock', withModelSelection: true, parentAgentOptions: parentWithRoute().options,
+      provider: 'mock', withModelSelection: true, parentAgentOptions: PARENT_MODEL,
     }, { onStart: start })
     const lookup = vi.spyOn(ctx.llm, 'resolveCallConfig')
     const result = await callSubagent(ctx, {
@@ -321,7 +543,7 @@ describe('dsh-tool-subagent model selection', () => {
       const ctx = await setup({
         provider: 'mock',
         withModelSelection: true,
-        parentAgentOptions: parentWithRoute().options,
+        parentAgentOptions: PARENT_MODEL,
         ...source === 'parent' ? {} : {
           agentOptions: {
             provider: 'alpha',
@@ -356,7 +578,7 @@ describe('dsh-tool-subagent model selection', () => {
       const requests: SubagentStartRequest[] = []
       const ctx = await setup({
         provider: 'mock', withModelSelection: true,
-        parentAgentOptions: parentWithRoute().options,
+        parentAgentOptions: PARENT_MODEL,
         ...model === undefined ? {} : { agentOptions: { provider: 'alpha', model } },
       }, { onStart: (request) => { requests.push(request) } })
       ctx.llm.registerAdapter(['alpha'], new MockAdapter([], REASONING))
@@ -368,7 +590,7 @@ describe('dsh-tool-subagent model selection', () => {
     },
   )
 
-  it('compares explicit routes with the latest logged parent selection', async () => {
+  it('compares explicit routes with the parent choice before request use', async () => {
     const requests: SubagentStartRequest[] = []
     const ctx = await setup({
       provider: 'mock',
@@ -377,13 +599,14 @@ describe('dsh-tool-subagent model selection', () => {
     }, { onStart: (request) => { requests.push(request) } })
     ctx.llm.registerAdapter(['current-provider'], new MockAdapter([], REASONING))
     const parent = modelSelectionSetupAgent(ctx)
-    ;(parent as { options: Agent['options'] }).options = {
+    parent.model.select({
       provider: 'created-provider', model: 'created-model',
-    }
+    })
     parent.session.append('request/header', {
-      header: { config: { provider: 'current-provider', model: 'current-model' } },
+      header: { config: { provider: 'created-provider', model: 'created-model' } },
       reason: 'initial',
     })
+    parent.model.select({ provider: 'current-provider', model: 'current-model' })
 
     const result = await callSubagent(ctx, {
       description: 'same current route',
@@ -411,6 +634,16 @@ describe('dsh-tool-subagent model selection', () => {
     expect(result.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
   })
 
+  it('rejects a configured partial route when the parent supplies no provider', async () => {
+    const started = vi.fn()
+    const ctx = await setup({ provider: 'mock', agentOptions: { model: 'configured-model' } }, { onStart: started })
+    const result = await callSubagent(ctx, { description: 'incomplete route', prompt: 'work' })
+    expect(result.isError).toBe(true)
+    expect(result.error?.info).toEqual({ name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' })
+    expect(text(result)).toContain('without an effective provider and model')
+    expect(started).not.toHaveBeenCalled()
+  })
+
   it('rejects preflight without an effective provider and model', async () => {
     const ctx = await setup({ provider: 'mock' })
     await expect(preflightChildLlmRoute(ctx.llm, {}, undefined, AbortSignal.abort()))
@@ -429,21 +662,26 @@ describe('dsh-tool-subagent model selection', () => {
     const ctx = await setup({ provider: 'mock', withModelSelection: true }, { onStart: () => { starts += 1 } })
     const result = await callSubagent(ctx, { description: 'partial route', prompt: 'do it', ...route })
     expect(result.isError).toBe(true)
-    expect(text(result)).toContain('`provider` and `model` must be supplied together')
+    expect(text(result)).toContain('`provider` and `model` must be supplied together.')
+    expect(text(result)).toContain('Call `list_subagent_models`, if available, to see the routes you may select.')
     expect(result.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
     expect(starts).toBe(0)
   })
 
-  it.each([
-    { provider: '', model: 'fast-model', expected: '`provider` must be non-empty' },
-    { provider: 'alpha', model: '', expected: '`model` must be non-empty' },
-    { reasoning_effort: '', expected: '`reasoning_effort` must be non-empty' },
-  ])('rejects empty model-facing values', async ({ expected, ...selection }) => {
-    const ctx = await setup({ provider: 'mock', withModelSelection: true })
-    const result = await callSubagent(ctx, { description: 'empty route', prompt: 'do it', ...selection })
-    expect(result.isError).toBe(true)
-    expect(text(result)).toContain(expected)
-    expect(result.error?.info).toEqual({ name: 'ToolArgsError', code: 'INVALID_ARGS' })
+  it('treats empty route fields as omitted', async () => {
+    const requests: SubagentStartRequest[] = []
+    const ctx = await setup({ provider: 'mock', withModelSelection: true }, { onStart: (request) => { requests.push(request) } })
+    const result = await callSubagent(ctx, {
+      description: 'empty route', prompt: 'do it', provider: '', model: '', reasoning_effort: '',
+    })
+    expect(result.isError, text(result)).toBe(false)
+    expect(requests).toHaveLength(1)
+    expect(requests[0]?.agentOptions).toBeUndefined()
+
+    const partial = await callSubagent(ctx, { description: 'empty provider', prompt: 'do it', provider: '', model: 'fast-model' })
+    expect(partial.isError).toBe(true)
+    expect(text(partial)).toContain('`provider` and `model` must be supplied together')
+    expect(requests).toHaveLength(1)
   })
 
   it('uses the LLM runtime for provider and reasoning-effort validation before child creation', async () => {
@@ -490,7 +728,7 @@ describe('dsh-tool-subagent model selection', () => {
     const result = await callSubagent(
       ctx,
       { description: 'same route', prompt: 'do it' },
-      { agent: parentWithRoute() },
+      { agent: await parentWithRoute(ctx) },
     )
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('does not support reasoning effort "high"')
@@ -507,7 +745,7 @@ describe('dsh-tool-subagent model selection', () => {
     const result = await callSubagent(
       ctx,
       { description: 'configured route', prompt: 'do it' },
-      { agent: parentWithRoute() },
+      { agent: await parentWithRoute(ctx) },
     )
 
     expect(result.isError).toBe(true)
@@ -517,10 +755,11 @@ describe('dsh-tool-subagent model selection', () => {
 
   it('rejects selected routes or configured efforts when the LLM service is absent', async () => {
     const ctx = new Context()
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(SystemPrompt)
     await ctx.plugin(ToolRuntime)
-    await ctx.plugin(NativeToolExecutor)
+    await ctx.plugin(NativeToolRegistry)
     await mountWorkingDirectoryFixture(ctx)
     await ctx.plugin(SubagentRuntime)
     await mock.mountScriptedProvider(ctx, { name: 'mock' })
@@ -533,7 +772,7 @@ describe('dsh-tool-subagent model selection', () => {
       },
     })
 
-    const configured = await callSubagent(ctx, { description: 'configured effort', prompt: 'do it' }, { agent: parentWithRoute() })
+    const configured = await callSubagent(ctx, { description: 'configured effort', prompt: 'do it' }, { agent: await parentWithRoute(ctx) })
     expect(configured.isError).toBe(true)
     expect(text(configured)).toContain('`llm` service is unavailable')
     expect(configured.error?.info).toEqual({ name: 'ToolContextUnavailableError', code: 'TOOL_CONTEXT_UNAVAILABLE' })
@@ -561,7 +800,7 @@ describe('dsh-tool-subagent model selection', () => {
     })
     ctx.llm.registerAdapter(['alpha'], new MockAdapter([], REASONING))
     const agent = modelSelectionSetupAgent(ctx)
-    const schema = ctx.tools.schemas(agent).find(entry => entry.name === 'subagent')!
+    const schema = ctx.tools.getAll(agent).find(entry => entry.name === 'subagent')!
     expect(schema.description).toContain('inherits this conversation')
     expect(schema.description).not.toContain('list_subagent_models')
     expect(schema.description).toContain('Changing the route can prevent provider-side reuse of the inherited conversation prefix.')
@@ -578,7 +817,7 @@ describe('dsh-tool-subagent model selection', () => {
       description: 'unauthorized route', prompt: 'do it', provider: 'alpha', model: 'denied-model',
     })
     expect(denied.isError).toBe(true)
-    expect(text(denied)).toContain('is not allowed for this Session')
+    expect(text(denied)).toContain('is not allowed by the current subagent model selection setting')
     expect(denied.error?.info).toEqual({ name: 'SubagentError', code: 'MODEL_ROUTE_NOT_ALLOWED' })
 
     const invalidEffort = await callSubagent(ctx, {
@@ -589,19 +828,19 @@ describe('dsh-tool-subagent model selection', () => {
     expect(requests).toHaveLength(1)
   })
 
-  it('keeps fork model selection unavailable without instance opt-in even with Session authorization', async () => {
+  it('keeps fork model selection unavailable without instance opt-in even with Host authorization', async () => {
     const started = vi.fn()
     const ctx = await setup({ provider: 'mock' }, {
       inheritsParentContext: true,
       onStart: started,
     })
-    const agent = modelSelectionSetupAgent(ctx)
-    agent.session.append('subagent/model-selection-policy', {
-      allowedModels: [{ provider: 'alpha', model: 'fast-model' }],
+    await ctx.plugin(SubagentModelSelectionConfig, {
+      enabled: true, allowedModels: [{ provider: 'alpha', model: 'fast-model' }],
     })
-    const schema = ctx.tools.schemas(agent).find(entry => entry.name === 'subagent')!
+    const agent = modelSelectionSetupAgent(ctx)
+    const schema = ctx.tools.getAll(agent).find(entry => entry.name === 'subagent')!
     const props = (schema.parameters as { properties?: Record<string, unknown> }).properties ?? {}
-    expect(Object.keys(props).sort()).toEqual(['cwd', 'description', 'name', 'prompt'])
+    expect(Object.keys(props).sort()).toEqual(['description', 'name', 'prompt'])
     expect(schema.description).toContain('inherits this conversation')
     expect(schema.description).not.toContain('list_subagent_models')
     expect(ctx.tools.get('list_subagent_models', agent)).toBeUndefined()

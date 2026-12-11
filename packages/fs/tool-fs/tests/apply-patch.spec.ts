@@ -5,7 +5,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { createScope, type Scope } from '@deepseek-ai/dsh-scope'
 import { expect, it, vi } from 'vitest'
 import { FsError } from '@deepseek-ai/dsh-fs'
-import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
+import { PtcInspectableValue, PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import { executeModelToolFixture, executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import type { PtcRunRequest, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
 import { add, move, patch, remove, setup, update } from './patch/harness.ts'
@@ -34,9 +34,9 @@ it('registers patch guidance when enabled and removes tool and section on dispos
   await t.ctx.plugin(Object.assign((ctx: Context) => { scope = createScope(ctx, key) }, { inject: ['tools', 'systemPrompt'] }))
   const section = () => t.ctx.systemPrompt.assemble({ scope: key }).then(value => value.sections.find(section => section.name === 'tool:apply_patch'))
   expect((await section())?.text).toBe(guidance)
-  const release = scope.ctx.tools.restrict({ deny: ['apply_patch'] })
+  const removeRestriction = scope.ctx.tools.restrict({ deny: ['apply_patch'] })
   expect((await section())?.text).toBe('')
-  release()
+  removeRestriction()
   expect((await section())?.text).toBe(guidance)
   await t.toolFiber.dispose()
   expect(t.ctx.tools.get('apply_patch')).toBeUndefined()
@@ -163,7 +163,9 @@ class PatchPtcRuntime extends PtcRuntime {
     return { ...request, cwd: request.cwd ?? process.cwd(), timeoutMs: request.timeoutMs ?? 120_000 }
   }
   async run(request: PtcRunSpec) {
-    return { output: [{ type: 'text' as const, text: JSON.stringify(await request.bindings[0]!.functions.apply_patch!({ input: this.patch })) }] }
+    const resolved = await request.bindings[0]!.functions.apply_patch!({ input: this.patch })
+    const value = resolved instanceof PtcInspectableValue ? resolved.value : resolved
+    return { output: [{ type: 'text' as const, text: JSON.stringify(value) }] }
   }
 }
 

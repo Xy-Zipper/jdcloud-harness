@@ -6,7 +6,8 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
-import SessionStore, { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import { SESSION_FORMAT_VERSION, type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as JsonlPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import { createSessionTestController } from './test-remote.ts'
 
@@ -54,6 +55,16 @@ it('refuses running work before deleting files or navigation records', async () 
   ctx.on('workspace/session-activity', async (_request, next) => [...await next(), { kind: 'turn' }])
   await expect(controller.delete({ sessionId: id })).rejects.toMatchObject({ code: 'session/delete-active' })
   expect(await ctx.sessionPersistence.stat(id)).toBeDefined()
+  expect(forgetSession).not.toHaveBeenCalled()
+})
+
+it('preserves the Session when the configured store declines permanent deletion', async () => {
+  const { ctx, controller, id, forgetSession } = await harness()
+  Object.defineProperty(ctx.sessionPersistence, 'supportsDeletion', { value: false })
+  const remove = vi.spyOn(ctx.sessionPersistence, 'delete')
+  await expect(controller.delete({ sessionId: id })).rejects.toMatchObject({ code: 'session/delete-unavailable' })
+  expect(await ctx.sessionPersistence.stat(id)).toBeDefined()
+  expect(remove).not.toHaveBeenCalled()
   expect(forgetSession).not.toHaveBeenCalled()
 })
 

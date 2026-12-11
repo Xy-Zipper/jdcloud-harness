@@ -7,17 +7,18 @@ import { CuaConfig, installCua, type CuaStartupCapabilities } from '@deepseek-ai
 import { CuaConfigFields } from '@deepseek-ai/dsh-cua/config'
 import { prepareNativeExecutable, nativeHostArchitecture } from './native-build.ts'
 import { WindowsNativeRuntime } from './native-runtime.ts'
-import { GUIDANCE } from './guidance.ts'
+import { windowsGuidance } from './guidance.ts'
 import { windowsHost, prepareWsl, retainWslHelper } from './windows-host.ts'
 
 const CAPABILITIES: CuaStartupCapabilities = {
   platform: 'windows',
   methods: [
-    'getCapabilities', 'listApps', 'getApp', 'activate', 'show', 'listWindows', 'getState',
-    'listActions', 'performAction', 'invoke', 'mouseMove', 'click', 'setValue', 'selectText',
+    'getCapabilities', 'listApps', 'findApps', 'getApp', 'launchApp', 'activate', 'show', 'listWindows', 'getState',
+    'listActions', 'getActionSchema', 'performAction', 'invoke', 'mouseMove', 'toggleMouse', 'click', 'setValue', 'selectText',
     'typeText', 'paste', 'pressKey', 'sendKeyEvent', 'scroll', 'drag', 'screenshot',
   ],
   appLevelAccessibility: false,
+  systemInput: true,
   keyboard: ['window'],
   browser: false,
   coordinateSpace: 'screenshot-pixels',
@@ -34,14 +35,23 @@ export interface Config extends CuaConfig {
   windowsPowerShellPath: string
   /** Milliseconds between application-readiness and clipboard-release observations. */
   pollIntervalMs: number
+  /** Maximum distinct UIA notifications per diff read. The Windows helper defaults to 50. */
+  maxDiffNotifications?: number
 }
 
 /** Validate platform configuration before locating and launching the helper. */
 export const Config = Schema.object({
   ...CuaConfigFields,
-  connectTimeoutMs: CuaConfigFields.connectTimeoutMs.default(30_000),
+  timeoutMs: CuaConfigFields.timeoutMs.default(60_000),
+  connectTimeoutMs: CuaConfigFields.connectTimeoutMs.default(600_000),
+  screenshotTimeoutMs: CuaConfigFields.screenshotTimeoutMs.default(60_000),
+  axTimeoutMs: CuaConfigFields.axTimeoutMs.default(60_000),
+  // Currently unused on Windows: paste does not wait for clipboard consumption.
+  pasteReadTimeoutMs: CuaConfigFields.pasteReadTimeoutMs.default(60_000),
+  graceMs: CuaConfigFields.graceMs.default(60_000),
   windowsPowerShellPath: Schema.string().min(1).default('powershell.exe'),
   pollIntervalMs: Schema.number().step(1).min(1).max(2 ** 31 - 1).default(25),
+  maxDiffNotifications: Schema.number().step(1).min(1).max(2 ** 31 - 1),
   textEventIntervalMs: CuaConfigFields.textEventIntervalMs.default(0),
   maxRequestBytes: CuaConfigFields.maxRequestBytes.max(2 ** 31 - 1),
   maxResponseBytes: CuaConfigFields.maxResponseBytes.max(2 ** 31 - 1),
@@ -60,7 +70,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const controller = new AbortController()
   const prepare = async () => {
     const wsl = host === 'wsl' ? await prepareWsl({ subprocess: ctx.subprocess, signal: controller.signal,
-      timeoutMs: config.connectTimeoutMs, graceMs: config.graceMs, powershellPath: config.windowsPowerShellPath }) : undefined
+      timeoutMs: config.timeoutMs, graceMs: config.graceMs, powershellPath: config.windowsPowerShellPath }) : undefined
     let helperPath = config.helperPath
     if (helperPath === undefined) {
       const architecture = wsl?.architecture ?? nativeHostArchitecture(process.platform, process.arch)
@@ -79,12 +89,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   }, 'cua-windows.native-preparation')
   const helperPath = await prepared
   controller.signal.throwIfAborted()
-  // Temporary native-runtime configuration.
-  const launchWaitMs = 1000
-  const runtime = new WindowsNativeRuntime(ctx, config.pollIntervalMs, launchWaitMs, host === 'wsl' ? 'stdio' : 'pipe')
-  ctx.effect(() => () => runtime.dispose(), 'cua-windows.native-runtime')
+  const runtime = new WindowsNativeRuntime(ctx, config.pollIntervalMs, config.timeoutMs, host === 'wsl' ? 'stdio' : 'pipe')
   installCua(ctx, config, {
-    helperPath, createChannel: (_owner, native) => runtime.connect(native), getGuidance: () => GUIDANCE, capabilities: CAPABILITIES,
+    helperPath, createChannel: (_owner, native) => runtime.connect({ ...native, maxDiffNotifications: config.maxDiffNotifications }),
+    getGuidance: (_kind, systemInput) => windowsGuidance(systemInput), capabilities: CAPABILITIES,
+    disposeNative: () => runtime.dispose(), heldInputState: true,
     permissionParameters: (_method, permission) => ({ permission }),
   })
 }

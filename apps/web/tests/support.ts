@@ -4,7 +4,7 @@ import { createServer } from 'node:net'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import type { Browser, Locator, Page } from 'playwright'
+import type { Browser, Locator, Page, Request } from 'playwright'
 import { expect, vi, type MockInstance } from 'vitest'
 import type { RegionRect } from '@deepseek-ai/dsh-client-web/src/window-drag/regions.ts'
 
@@ -213,12 +213,32 @@ export async function pinBrowserClock(page: Page): Promise<void> {
  * scenarios asserting the Chinese surface advertise
  * {@link ZH_BROWSER_LOCALE} instead. The context uses Asia/Shanghai to preserve
  * the recorded Web user-source timezone independently of the host timezone.
+ * The page {@link startWithSessionPanelHidden | starts with the Session panel hidden}.
  * @param browser - Playwright browser owning the page.
  * @param height - Viewport height; width is fixed to the lane baseline.
  * @returns the initialized page.
  */
 export async function newEnglishPage(browser: Browser, height = 1000): Promise<Page> {
-  return await browser.newPage({ viewport: { width: 1680, height }, locale: 'en-US', timezoneId: 'Asia/Shanghai' })
+  const page = await browser.newPage({ viewport: { width: 1680, height }, locale: 'en-US', timezoneId: 'Asia/Shanghai' })
+  await startWithSessionPanelHidden(page)
+  return page
+}
+
+/**
+ * Have a page start with the Session panel's docking turned off, as a reader
+ * who hid the panel has it, unless the origin already stores a choice. At the
+ * lane's baseline width the panel otherwise docks and moves the transcript
+ * aside, which a scenario about the conversation alone does not expect.
+ * @param page - a page that has not navigated yet.
+ */
+export async function startWithSessionPanelHidden(page: Page): Promise<void> {
+  await page.addInitScript((key) => {
+    try {
+      if (localStorage.getItem(key) === null) localStorage.setItem(key, 'false')
+    } catch (_storageUnavailable) {
+      // Documents without storage access, such as about:blank, have no panel to keep hidden.
+    }
+  }, SESSION_PANEL_DOCKING_KEY)
 }
 
 /**
@@ -280,6 +300,15 @@ export async function expandOwningTurnProcess(page: Page, target: Locator): Prom
   if (await header.isVisible() && await header.getAttribute('aria-expanded') === 'false') await header.click()
 }
 
+/**
+ * Open every visible collapsed program call, including those nested in an opened one.
+ * @param page - page containing the Chat view.
+ */
+export async function expandProgramCalls(page: Page): Promise<void> {
+  const collapsed = page.locator('[data-program-call] > div > [data-disclosure-header] > [aria-expanded="false"]').locator('visible=true')
+  while (await collapsed.count() > 0) await collapsed.first().click()
+}
+
 /** Fail loud on a stale checkout instead of testing yesterday's bundle. */
 export function requireDist(): void {
   if (!existsSync(DIST_INDEX)) {
@@ -308,14 +337,14 @@ export function probeFreePort(): Promise<number> {
  * @param page - browser page with the mounted sidebar.
  * @param locale - current UI language.
  */
-export async function revealNavigationDrawer(page: Page, locale: 'en' | 'zh' | 'ja'): Promise<void> {
+export async function revealNavigationDrawer(page: Page, locale: 'en' | 'zh' | 'ja' | 'de'): Promise<void> {
   const drawer = await page.evaluate(() => window.innerWidth < 768
     && !document.documentElement.hasAttribute('data-windows-titlebar'))
   await page.waitForFunction(expected => Boolean(document.querySelector('[data-sidebar-drawer]')) === expected, drawer)
   const closed = page.locator('[data-sidebar-drawer][data-sidebar-collapsed]')
   if (await closed.count() === 0) return
   await page.locator('[data-shell-leading]').getByRole('button', {
-    name: { en: 'Open sidebar', zh: '打开侧边栏', ja: 'サイドバーを開く' }[locale], exact: true,
+    name: { en: 'Open sidebar', zh: '打开侧边栏', ja: 'サイドバーを開く', de: 'Seitenleiste öffnen' }[locale], exact: true,
   }).click()
   await closed.waitFor({ state: 'detached' })
 }
@@ -419,8 +448,8 @@ export async function saveFailureShot(page: Page, name: string): Promise<void> {
   mkdirSync(dir, { recursive: true })
   try {
     await page.screenshot({ path: `${dir}/${name}.png`, fullPage: true })
-  } catch {
-    // Best-effort evidence: a dead page/browser at failure time must not mask the real assertion error.
+  } catch (_screenshotFailed) {
+    // Screenshot evidence is optional: a dead page/browser at failure time must not mask the real assertion error.
   }
 }
 
@@ -462,7 +491,26 @@ export function conversationContextKey(kind: string, id: string): string {
   return `${kind.length}:${kind}${id}`
 }
 
+/**
+ * Resolve on the first-run credential onboarding step's provider-directory
+ * read. The Settings onboarding coordinator mounts that step only after the
+ * first Session-list pull lands and the welcome step finishes, and from then
+ * on it leaves an open Settings panel in place (#9234). Arm it before the
+ * navigation it observes; a page whose Models settings already loaded sends
+ * no such read.
+ * @param page - page about to load an application with automatic credential onboarding.
+ * @returns the read request.
+ */
+export function credentialOnboardingStarted(page: Page): Promise<Request> {
+  return page.waitForRequest(request => new URL(request.url()).pathname === '/api/llm/listConfigurableProviders')
+}
+
 /** Open Settings through the sidebar account menu.
+ * A panel opened before the first Session-list pull lands closes again when
+ * the onboarding coordinator mounts its first-run steps on that pull (#9234),
+ * so a caller that opens Settings right after loading first waits for a state
+ * that follows the pull, such as {@link credentialOnboardingStarted} or the
+ * Session that startup navigation opens.
  * @param page - browser page with the mounted sidebar.
  * @param locale - current UI language.
  */
@@ -478,6 +526,105 @@ export async function openSettings(page: Page, locale: 'en' | 'zh' | 'ja'): Prom
   }
   await trigger.click()
   await page.getByRole('menuitem', { name: labels[locale][1], exact: true }).click()
+}
+
+/** localStorage key of the Session panel's docking preference, which the header toggle flips. */
+export const SESSION_PANEL_DOCKING_KEY = 'dsh.sessionPanel.pinned'
+
+/** The Session panel toggle in the Session header. */
+export function sessionPanelToggle(page: Page): Locator {
+  return page.locator('[data-session-panel-toggle]')
+}
+
+/**
+ * Show the Session panel unless it already shows, and wait for its entrance
+ * animation so geometry reads see the final position. A panel over the
+ * conversation closes on presses outside it and a narrower window can hide
+ * it, so each step that reads the panel shows it first. While the layout
+ * settles after a resize the gutter can briefly read wide enough to dock, so
+ * the toggle is pressed again until the panel stays visible.
+ * @param page - the page under test.
+ * @returns the panel.
+ */
+export async function showSessionPanel(page: Page): Promise<Locator> {
+  const toggle = sessionPanelToggle(page)
+  const panel = page.locator('[data-session-panel]')
+  await toggle.waitFor({ timeout: 20_000 })
+  // A plain loop, not expect.poll, so suite setup can call it too.
+  const deadline = Date.now() + 20_000
+  while (true) {
+    if (await toggle.getAttribute('aria-expanded') !== 'true') await toggle.click()
+    // A panel playing its exit is still in the page; it does not count as shown.
+    if (await panel.and(page.locator(':not([data-session-panel-motion="exit"])')).isVisible()) break
+    if (Date.now() >= deadline) throw new Error('the Session panel did not show')
+    await page.waitForTimeout(250)
+  }
+  await panel.evaluate(async (element) => {
+    await Promise.all(element.getAnimations().map(animation => animation.finished))
+  })
+  return panel
+}
+
+/**
+ * Hide the Session panel: with Escape when it shows over the conversation,
+ * and from its toggle when it is docked beside it, which turns docking off
+ * until the toggle shows the panel again.
+ * @param page - the page under test.
+ */
+export async function dismissSessionPanel(page: Page): Promise<void> {
+  const panel = page.locator('[data-session-panel]')
+  const presentation = await panel.evaluateAll(elements => elements[0]?.getAttribute('data-session-panel') ?? null)
+  if (presentation === 'docked') await sessionPanelToggle(page).click()
+  else await page.keyboard.press('Escape')
+  await panel.waitFor({ state: 'detached' })
+}
+
+/**
+ * Measure a Session panel fold control against a data row of its list: both
+ * heights, how far the control's chevron sits from the row's state mark and
+ * its text from the row's name, in px, and the control's type size and state.
+ * @param control - the fold control row (`[data-session-panel-row="fold"]`).
+ * @param row - a data row of the same list.
+ * @param name - selector of the row's name element inside `row`.
+ * @returns the measurements.
+ */
+export async function foldControlLayout(control: Locator, row: Locator, name: string): Promise<{
+  heights: [number, number]
+  chevronOffset: number
+  textOffset: number
+  fontSize: string
+  expanded: string | null
+}> {
+  const rowBox = await row.evaluate((element, selector) => {
+    const mark = element.querySelector('[data-state]')!.getBoundingClientRect()
+    return {
+      height: element.getBoundingClientRect().height,
+      markCenter: mark.left + mark.width / 2,
+      nameLeft: element.querySelector(selector)!.getBoundingClientRect().left,
+    }
+  }, name)
+  return control.evaluate((element, data) => {
+    const chevron = element.querySelector('svg')!.getBoundingClientRect()
+    const text = document.createRange()
+    text.selectNodeContents(element.querySelector('[data-row-part="content"]')!)
+    return {
+      heights: [element.getBoundingClientRect().height, data.height] as [number, number],
+      chevronOffset: chevron.left + chevron.width / 2 - data.markCenter,
+      textOffset: text.getBoundingClientRect().left - data.nameLeft,
+      fontSize: getComputedStyle(element).fontSize,
+      expanded: element.querySelector('button')!.getAttribute('aria-expanded'),
+    }
+  }, rowBox)
+}
+
+/**
+ * Hide the Session panel unless it is already hidden.
+ * @param page - the page under test.
+ */
+export async function hideSessionPanel(page: Page): Promise<void> {
+  const toggle = sessionPanelToggle(page)
+  if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click()
+  await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe('false')
 }
 
 /**

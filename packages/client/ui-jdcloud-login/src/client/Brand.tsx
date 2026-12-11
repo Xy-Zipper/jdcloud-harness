@@ -1,7 +1,7 @@
 /** JDCloud geometric brand artwork shared by the login and application shells. */
 
 import { useId } from 'react'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { NS } from './locales.ts'
 import css from './Brand.module.css'
 

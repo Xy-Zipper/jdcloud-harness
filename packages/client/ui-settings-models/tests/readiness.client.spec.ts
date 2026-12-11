@@ -18,6 +18,7 @@ function otherRow(overrides: Partial<ProviderRow> = {}): ProviderRow {
     },
     configured: true,
     removable: true,
+    adapterNs: 'llm-pi-ai',
     apiKeyEnv: 'HFAI_API_KEY',
     credential: { configured: true, source: 'file', writable: true },
     ...overrides,

@@ -25,6 +25,13 @@ const tmp = (): string => {
   return dir
 }
 
+
+/** Give a fake Loader the root group that the startup audit reads for rejected options. */
+function withRoot(ctx: Context, rows: unknown[] = []): Context {
+  const root = { data: rows, getOuterStack: () => [] }
+  Object.assign(ctx.loader, { root })
+  return ctx
+}
 describe('resolveConfigPath', () => {
   it('resolves relative to the given cwd outside replay mode', () => {
     expect(resolveConfigPath('./cordis.yml', undefined, `${sep}base`)).toBe(resolve(`${sep}base`, 'cordis.yml'))
@@ -484,7 +491,7 @@ describe('installFailLoud', () => {
     installFailLoud(NAME, proc)
     const error = new Error('assembled activation failure')
     const warn = vi.fn()
-    const audit = auditStartupEntries({
+    const audit = auditStartupEntries(withRoot({
       loader: {
         entries: () => ['broken-a', 'broken-b'].map(name => ({
           options: { id: name, name },
@@ -496,7 +503,7 @@ describe('installFailLoud', () => {
           },
         })),
       },
-    } as unknown as Context, NAME, warn)
+    } as unknown as Context), NAME, warn)
     await Promise.resolve()
     await Promise.resolve()
     proc.rejection(error)
@@ -590,6 +597,135 @@ describe('installFailLoud', () => {
     expect(proc.exits).toEqual([1])
   })
 
+  // `inspect` indents the frames of array items and nested failures, so a
+  // stack cannot be copied from the summary verbatim.
+  it('lists the stack of each array item, cause, and aggregated error', () => {
+    const proc = fakeProc()
+    installFailLoud(NAME, proc)
+    const abort = new DOMException('This operation was aborted', 'AbortError')
+    const root = new Error('root cause')
+    const inner = new Error('inner', { cause: root })
+    const aggregate = new AggregateError([inner, 'plain member'], 'several failed')
+    proc.rejection([abort, aggregate])
+    const output = proc.written.join('')
+    expect(output).toContain(`${NAME}: stack of reason[0]: ${abort.stack}\n`)
+    expect(output).toContain(`${NAME}: stack of reason[1]: ${aggregate.stack}\n`)
+    expect(output).toContain(`${NAME}: stack of reason[1].errors[0]: ${inner.stack}\n`)
+    expect(output).toContain(`${NAME}: stack of reason[1].errors[0].cause: ${root.stack}\n`)
+    expect(output).toContain(`${NAME}: reason[1].errors[1] has no stack frames: 'plain member'\n`)
+    expect(proc.exits).toEqual([1])
+  })
+
+  // A failure created while no frames were captured renders as a one-line
+  // summary; the diagnostic must say the frames are missing, not truncated.
+  it('marks a reason without stack frames', () => {
+    const limit = Error.stackTraceLimit
+    let frameless: DOMException
+    try {
+      Error.stackTraceLimit = 0
+      frameless = new DOMException('This operation was aborted', 'AbortError')
+    } finally {
+      Error.stackTraceLimit = limit
+    }
+    const proc = fakeProc()
+    installFailLoud(NAME, proc)
+    proc.rejection(frameless)
+    expect(proc.written.join('')).toContain(`${NAME}: reason has no stack frames: [DOMException [AbortError]: This operation was aborted]\n`)
+
+    const plain = fakeProc()
+    installFailLoud(NAME, plain)
+    plain.rejection({ code: 'E_PLAIN' })
+    expect(plain.written.join('')).toContain(`${NAME}: reason has no stack frames: { code: 'E_PLAIN' }\n`)
+    expect([...proc.exits, ...plain.exits]).toEqual([1, 1])
+  })
+
+  it('does not repeat a stack the summary already shows', () => {
+    const proc = fakeProc()
+    installFailLoud(NAME, proc)
+    const error = new Error('plain')
+    proc.exception(error)
+    expect(proc.written).toEqual([`${NAME}: fatal uncaught exception: ${inspect(error, { depth: 4, maxArrayLength: 50 })}\n`])
+  })
+
+  // `inspect` folds frames a cause shares into "... lines matching cause stack
+  // trace ...", so the full stack is listed separately, once per failure.
+  it('lists a stack whose frames the summary folds and stops at a cause cycle', () => {
+    const cyclic = new Error('cyclic')
+    cyclic.cause = cyclic
+    const proc = fakeProc()
+    installFailLoud(NAME, proc)
+    proc.exception(cyclic)
+    expect(proc.written[0]).toContain('lines matching cause stack trace')
+    expect(proc.written[0]).toContain(`${NAME}: stack of reason: ${cyclic.stack}\n`)
+    expect(proc.written[0]!.match(/stack of /g)).toHaveLength(1)
+    expect(proc.exits).toEqual([1])
+  })
+
+  // Desktop and the Python SDK keep only the tail of stderr, so the labelled
+  // summary is written last and the stacks before it are bounded.
+  it('lists at most 50 failures and 16 KiB of stacks before the summary, then says output was omitted', () => {
+    const omitted = `${NAME}: further failure output omitted\n`
+    const many = fakeProc()
+    installFailLoud(NAME, many)
+    const failures = Array.from({ length: 52 }, (_, index) => {
+      const failure = new Error(`failure ${index}`)
+      failure.stack = `Error: failure ${index}\n    at frame (file.ts:1:1)`
+      return failure
+    })
+    many.rejection(failures)
+    const [listed, summary] = many.written.join('').split(`${NAME}: fatal load failure: `)
+    expect(listed!.match(/stack of /g)).toHaveLength(50)
+    expect(listed).not.toContain('stack of reason[50]')
+    expect(listed!.endsWith(omitted)).toBe(true)
+    expect(summary).toContain('failure 0')
+
+    const exact = fakeProc()
+    installFailLoud(NAME, exact)
+    exact.rejection(failures.slice(0, 50))
+    expect(exact.written.join('')).not.toContain('omitted')
+
+    // Multibyte frames: the bound counts UTF-8 bytes, and a cut never leaves
+    // a partial character behind.
+    const huge = new Error('huge')
+    huge.stack = `Error: huge\n${'    at 帧 (文件.ts:1:1)\n'.repeat(100_000)}`
+    const long = fakeProc()
+    installFailLoud(NAME, long)
+    long.rejection([huge])
+    const [stacks, ...rest] = long.written.join('').split(`${NAME}: fatal load failure: `)
+    expect(rest).toHaveLength(1)
+    expect(stacks!.endsWith(`\n${omitted}`)).toBe(true)
+    expect(Buffer.byteLength(stacks!)).toBeLessThanOrEqual(16_384 + Buffer.byteLength(`\n${omitted}`))
+    expect(Buffer.byteLength(stacks!)).toBeGreaterThan(16_384 - 3)
+    expect(stacks).not.toContain('\uFFFD')
+    expect([...many.exits, ...exact.exits, ...long.exits]).toEqual([1, 1, 1])
+  })
+
+  it('keeps the other stacks when reading one failure throws', () => {
+    const proc = fakeProc()
+    installFailLoud(NAME, proc)
+    const sibling = new Error('readable sibling')
+    const hostile = new Error('hostile')
+    Object.defineProperty(hostile, 'cause', { get: () => { throw new Error('getter failed') } })
+    const reason: unknown[] = [hostile, undefined, sibling]
+    Object.defineProperty(reason, 1, { get: () => { throw new Error('item getter failed') } })
+    proc.rejection(reason)
+    const output = proc.written.join('')
+    expect(output).toContain(`${NAME}: stack of reason[0]: ${hostile.stack}\n`)
+    expect(output).toContain(`${NAME}: reason[0].cause could not be read: Error: getter failed`)
+    expect(output).toContain(`${NAME}: reason[1] could not be read: Error: item getter failed`)
+    expect(output).toContain(`${NAME}: stack of reason[2]: ${sibling.stack}\n`)
+    expect(output).toContain(`${NAME}: fatal load failure: `)
+    expect(proc.exits).toEqual([1])
+  })
+
+  it('still exits when the reason cannot be rendered', () => {
+    const proc = fakeProc()
+    installFailLoud(NAME, proc)
+    proc.rejection({ [inspect.custom]: () => { throw new Error('inspector failed') } })
+    expect(proc.written).toEqual([`${NAME}: fatal load failure: object reason could not be rendered\n`])
+    expect(proc.exits).toEqual([1])
+  })
+
   it('awaits the release hook for an uncaught exception as it does for a rejection', async () => {
     const proc = fakeProc()
     let released = false
@@ -608,8 +744,8 @@ describe('installFailLoud', () => {
 describe('auditStartupEntries', () => {
   const requiredIds = [
     'agent-loop',
-    'tool-executor-native',
-    'tool-executor-ptc',
+    'tool-registry-native',
+    'tool-registry-ptc',
     'webserver',
     'web-runtime',
     'modules',
@@ -631,9 +767,9 @@ describe('auditStartupEntries', () => {
     parent?: { tree: { import(name: string): Promise<unknown> } }
   }
 
-  const ctxWith = (entries: FakeEntry[]): Context => ({
+  const ctxWith = (entries: FakeEntry[], rows: unknown[] = []): Context => withRoot(({
     loader: { entries: () => entries.values() },
-  }) as unknown as Context
+  }) as unknown as Context, rows)
 
   const fiber = (
     state: number,
@@ -792,6 +928,29 @@ describe('auditStartupEntries', () => {
     expect(warn).not.toHaveBeenCalled()
   })
 
+  it('fails startup for required options their group rejected and lists optional ones', async () => {
+    const error = await auditStartupEntries(ctxWith([], [
+      { id: 'webserver', name: './webserver.mjs', disabled: 'yes' },
+      { id: 'tool-todo', name: 7 },
+      { id: 'valid', name: './valid.mjs' },
+    ]), NAME, vi.fn()).catch((error: unknown) => error)
+    expect(error).toBeInstanceOf(StartupError)
+    const message = (error as Error).message
+    expect(message).toContain(`${NAME}: startup failed: 1 required plugin did not activate`)
+    expect(message).toContain('  webserver (required)\n    Package: ./webserver.mjs\n    invalid entry options: EntryValidationError: invalid entry options:\n      - disabled must be a boolean (at disabled)')
+    expect(message).toContain('  tool-todo\n    Package: 7\n')
+    expect(message).not.toContain('valid.mjs')
+    expect((error as StartupError).entries.map(entry => [entry.id, entry.required, entry.fiberState])).toEqual([
+      ['webserver', true, undefined], ['tool-todo', false, undefined],
+    ])
+  })
+
+  it('warns about rejected options without an id', async () => {
+    const warn = vi.fn()
+    await auditStartupEntries(ctxWith([], [null]), NAME, warn)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('(no id) (undefined): invalid entry options:'))
+  })
+
   it('omits an error cause when required plugins are only waiting for services', async () => {
     const error = await auditStartupEntries(ctxWith([
       { fiber: fiber(0, undefined, { webStartup: {} }), options: { id: 'connection', name: './connection.mjs' } },
@@ -887,7 +1046,7 @@ describe('loadOverlayPatches', () => {
     expect(loadOverlayPatches(NAME, valid)).toEqual([{ id: 'target', config: { value: { __jsExpr: 'process.env.VALUE' } } }])
     expect(() => loadOverlayPatches(NAME, join(dir, 'missing.yml'))).toThrow(`${NAME}: failed to read overlay`)
     const malformed = join(dir, 'malformed.yml')
-    writeFileSync(malformed, ': bad')
+    writeFileSync(malformed, '- [bad\n')
     expect(() => loadOverlayPatches(NAME, malformed)).toThrow(`${NAME}: failed to parse overlay`)
     const mapping = join(dir, 'mapping.yml')
     writeFileSync(mapping, 'id: target\n')
@@ -1202,7 +1361,7 @@ describe('boot', () => {
 
   it.each([
     ['missing', undefined, 'config file not found'],
-    ['malformed', 'invalid: [unclosed\n', 'unexpected end'],
+    ['malformed', 'invalid: [unclosed\n', 'must be sufficiently indented and end with a ] (at '],
     ['non-array', 'entries: []\n', 'top-level array'],
   ])('rejects a %s root configuration', async (_kind, content, message) => {
     const dir = tmp()

@@ -2,11 +2,13 @@
 import { Context } from '@deepseek-ai/cordis'
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import z from '@deepseek-ai/schemastery'
 import { createClientModuleSystem } from '../src/client/index.ts'
+import type { SyncedConfigRef } from '@deepseek-ai/dsh-client-config/types'
 import type { ClientBundleRegistration, ClientModuleLoaderTarget, WebBootRelease, WebBootEntry, WebBootGraph } from '../src/client/index.ts'
 
 type Factory = ClientBundleRegistration['factory']
-type FixtureModule = Factory | Pick<ClientBundleRegistration, 'factory' | 'meta'>
+type FixtureModule = Factory | Pick<ClientBundleRegistration, 'factory' | 'meta' | 'provides'>
 const stylesheet = (path: string, css: string): NonNullable<ClientBundleRegistration['meta']> => () => ({ stylesheets: { [path]: { text: () => css } } })
 
 const contexts: Context[] = []
@@ -86,6 +88,149 @@ function visible(id: string, effects: { mounted: number; disposed: number; hits:
 }
 
 describe('client manifest entries', () => {
+  it('hands each activation its own synced Config object and updates changed fields without remounting', async () => {
+    interface Synced { size: SyncedConfigRef<number>; office: SyncedConfigRef<{ maxBytes: number }> }
+    const received: Synced[] = []
+    const b = await bench(graph(row('bootstrap'), row('a', 'r0', { config: { size: 1, office: { maxBytes: 8 } } })), {
+      a: () => ({ apply(_ctx: Context, config: Synced) { received.push(config) } }),
+    })
+    const config = received[0]!
+    expect(b.modules.entries.resolveConfigByPackage('a')).toBe(config)
+    expect(b.modules.entries.resolveConfigByPackage('missing')).toBeUndefined()
+    expect(Object.keys(config)).toEqual(['size', 'office'])
+    expect('size' in config).toBe(true)
+    expect('missing' in config).toBe(false)
+    expect('toString' in config).toBe(false)
+    expect(Object.getOwnPropertyDescriptor(config, 'hasOwnProperty')).toBeUndefined()
+    expect(Object.getOwnPropertyDescriptor(config, 'missing')).toBeUndefined()
+    expect(Reflect.get(config, Symbol.iterator)).toBeUndefined()
+    expect(Reflect.set(config, 'size', 1)).toBe(false)
+    expect(Reflect.defineProperty(config, 'size', { value: 1 })).toBe(false)
+    expect(Reflect.deleteProperty(config, 'size')).toBe(false)
+    const size = config.size
+    expect(config.size).toBe(size)
+    expect(Object.getOwnPropertyDescriptor(config, 'size')?.value).toBe(size)
+    expect(size.get()).toBe(1)
+    const office = config.office.getSnapshot()
+    expect(Object.isFrozen(office)).toBe(true)
+    const sizeListener = vi.fn()
+    const officeListener = vi.fn()
+    const unsubscribe = size.subscribe(sizeListener)
+    config.office.subscribe(officeListener)
+
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r0', { config: { office: { maxBytes: 8 }, size: 1 } })))
+    expect(sizeListener).not.toHaveBeenCalled()
+
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r0', { config: { size: 2, office: { maxBytes: 8 } } })))
+    expect(size.get()).toBe(2)
+    expect(size.getSnapshot()).toBe(2)
+    expect(sizeListener).toHaveBeenCalledOnce()
+    expect(officeListener).not.toHaveBeenCalled()
+    expect(config.office.getSnapshot()).toBe(office)
+
+    // Every changed field is set before any subscriber runs.
+    const seen: unknown[] = []
+    size.subscribe(() => { seen.push([size.get(), config.office.get()]) })
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r0', { config: { size: 4, office: { maxBytes: 9 } } })))
+    expect(seen).toEqual([[4, { maxBytes: 9 }]])
+    unsubscribe()
+
+    // Removal releases the activation: like a Host fiber that is no longer active, it receives no later values.
+    await b.modules.entries.sync(graph(row('bootstrap')))
+    expect(b.modules.entries.resolveConfigByPackage('a')).toBeUndefined()
+    expect(size.get()).toBe(4)
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r0', { config: { size: 5 } })))
+    expect(size.get()).toBe(4)
+    // A re-added row's new activation receives a new object with the latest values.
+    expect(received).toHaveLength(2)
+    expect(received[1]).not.toBe(config)
+    expect(received[1]!.size.get()).toBe(5)
+    expect(b.modules.entries.resolveConfigByPackage('a')).toBe(received[1])
+
+    // Code replacement: a value arriving before teardown begins updates the still-active activation, as on the Host;
+    // the replacement then starts with the latest values, and the released activation receives nothing later.
+    const second = received[1]!
+    const replacing = b.modules.entries.reload('a', 'r1')
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r1', { config: { size: 6 } })))
+    await replacing
+    expect(received).toHaveLength(3)
+    expect(second.size.get()).toBe(6)
+    expect(received[2]!.size.get()).toBe(6)
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r1', { config: { size: 7 } })))
+    expect(received[2]!.size.get()).toBe(7)
+    expect(second.size.get()).toBe(6)
+  })
+
+  it('stops writing to an activation that unloads because a required service was withdrawn', async () => {
+    interface Synced { size: SyncedConfigRef<number> }
+    const received: Synced[] = []
+    const b = await bench(graph(row('bootstrap'), row('a', 'r0', { config: { size: 1 } })), {
+      a: () => ({ inject: ['dependency'], apply(_ctx: Context, config: Synced) { received.push(config) } }),
+    })
+    const dispose = b.ctx.provide('dependency', {})
+    await vi.waitFor(() => { expect(received).toHaveLength(1) })
+    const first = received[0]!
+    expect(b.modules.entries.resolveConfigByPackage('a')).toBe(first)
+    dispose()
+    await b.ctx.loader.await()
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r0', { config: { size: 2 } })))
+    expect(first.size.get()).toBe(1)
+    expect(b.modules.entries.resolveConfigByPackage('a')).toBeUndefined()
+  })
+
+  it('keeps the running activation\'s object when a candidate config is resolved for it', async () => {
+    interface Synced { size: SyncedConfigRef<number> }
+    const received: Synced[] = []
+    const b = await bench(graph(row('bootstrap'), row('a', 'r0', { config: { size: 1 } })), {
+      a: () => ({ apply(_ctx: Context, config: Synced) { received.push(config) } }),
+    })
+    const fiber = [...b.ctx.loader.entries()].find(entry => entry.options.name === 'a')!.fiber!.ctx.fiber
+    expect(fiber.resolveConfig(fiber.rawConfig)).toBe(received[0])
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r0', { config: { size: 2 } })))
+    expect(received[0]!.size.get()).toBe(2)
+  })
+
+  it('gives a row without values an empty object that later values fill without another apply', async () => {
+    const configs: unknown[] = []
+    const b = await bench(graph(row('bootstrap'), row('a')), {
+      a: () => ({ apply(_ctx: Context, config: unknown) { configs.push(config) } }),
+    })
+    const config = configs[0] as { size: SyncedConfigRef<number> }
+    expect(Object.keys(config)).toEqual([])
+    expect(config.size.get()).toBeUndefined()
+    await b.modules.entries.sync(graph(row('bootstrap'), row('a', 'r0', { config: { size: 1 } })))
+    expect(configs).toEqual([config])
+    expect(config.size.get()).toBe(1)
+  })
+
+  it('keeps ordinary configuration for a Client Config schema and rejects one that also receives synced values', async () => {
+    const own: unknown[] = []
+    const b = await bench(graph(row('bootstrap'), row('own'), row('schema', 'r0', { config: { size: 1 } })), {
+      own: () => ({ Config: z.object({ limit: z.natural().default(3) }), apply(_ctx: Context, config: unknown) { own.push(config) } }),
+      schema: () => ({ Config: z.object({}), apply() {} }),
+    })
+    expect(own).toEqual([{ limit: 3 }])
+    const schemaFiber = [...b.ctx.loader.entries()].find(entry => entry.options.name === 'schema')!.fiber!
+    await expect(schemaFiber.await()).rejects.toThrow('exports a Config schema')
+    // A fiber outside the managed entries resolves its own config.
+    const plain = await b.ctx.plugin({ apply(_ctx: Context, config: unknown) { own.push(config) } }, { plain: true })
+    expect(plain.state).toBe(2)
+    expect(own.at(-1)).toEqual({ plain: true })
+  })
+
+  it('keeps a child plugin\'s explicit config inside a managed entry', async () => {
+    const child: unknown[] = []
+    await bench(graph(row('bootstrap'), row('a', 'r0', { config: { size: 1 } })), {
+      a: () => ({ apply(ctx: Context) { ctx.plugin({ apply(_ctx: Context, config: unknown) { child.push(config) } }, { input: 1 }) } }),
+    })
+    expect(child).toEqual([{ input: 1 }])
+  })
+
+  it('rejects a graph row whose config is not an object', async () => {
+    const b = await bench(graph(row('bootstrap')), {})
+    expect(() => b.modules.entries.sync(graph(row('bootstrap', 'r0', { config: [] as never })))).toThrow('config must be an object')
+  })
+
   it('adds, drains removal and re-enables one module record; unrelated entries survive', async () => {
     const effects = { mounted: 0, disposed: 0, hits: 0 }
     const cleanup = deferred()
@@ -250,6 +395,18 @@ it('reports reconciliation before startup and missing service activation without
   expect(b.modules.entries.state.getSnapshot().failures).toEqual([])
 })
 
+it('publishes a plain Error by its message and keeps the class name of a specific error', async () => {
+  const b = await bench(graph(), {
+    plain: () => ({ apply() { throw new Error('apply unavailable') } }),
+    typed: () => ({ apply() { throw new TypeError('value is not a function') } }),
+  })
+  await b.modules.entries.sync(graph(row('plain'), row('typed')))
+  expect(b.modules.entries.state.getSnapshot().failures).toEqual([
+    { id: 'plain', message: 'apply unavailable' },
+    { id: 'typed', message: 'TypeError: value is not a function' },
+  ])
+})
+
 it('retries a materialization failure without publishing a partial module record', async () => {
   let broken = true
   const meta = vi.fn(stylesheet('a.css', '.a {}'))
@@ -300,7 +457,7 @@ it('does not finish a stale code replacement after download or asynchronous tear
 it('keeps the previous module records active until the replaced runtime has been torn down', async () => {
   const effects = { mounted: 0, disposed: 0, hits: 0 }
   const cleanup = deferred()
-  const b = await bench(graph(row('a')), { a: visible('a', effects, () => cleanup.promise) })
+  const b = await bench(graph(row('a', 'r0', { isolation: 'style' })), { a: visible('a', effects, () => cleanup.promise) })
   const previous = b.modules.loadCache.get('a')!
   const active = (): boolean => [...b.modules.activeRecords()].includes(previous)
   const published: boolean[] = []
@@ -313,6 +470,7 @@ it('keeps the previous module records active until the replaced runtime has been
   // The replacement is downloading while the previous runtime is still mounted.
   expect(document.querySelectorAll('[data-live=a]')).toHaveLength(1)
   expect(b.modules.loadCache.has('a')).toBe(false)
+  expect(previous).toMatchObject({ ownerId: 'a', isolation: { script: false, style: true } })
   expect(active()).toBe(true)
   download.resolve()
   await vi.waitFor(() => { expect(document.querySelector('[data-live=a]')).toBeNull() })
@@ -325,6 +483,20 @@ it('keeps the previous module records active until the replaced runtime has been
   expect(b.modules.loadCache.get('a')).not.toBe(previous)
   expect([...b.modules.activeRecords()]).toContain(b.modules.loadCache.get('a'))
   expect(effects).toEqual({ mounted: 2, disposed: 1, hits: 0 })
+})
+
+it('uses the graph at load for a superseded install and reads a new declaration after eviction', async () => {
+  const b = await bench(graph(), { a: () => ({ apply() {} }), b: () => ({ apply() {} }) })
+  const first = b.modules.entries.sync(graph(row('a', 'r0', { isolation: 'style' }), row('b')))
+  const latest = b.modules.entries.sync(graph(row('a'), row('b', 'r0', { isolation: 'style' })))
+  await Promise.all([first, latest])
+  expect(b.modules.loadCache.get('a')?.isolation.style).toBe(false)
+  expect(b.modules.loadCache.get('b')?.isolation.style).toBe(true)
+  await b.modules.entries.sync(graph())
+  expect([...b.modules.activeRecords()].map(record => record.id)).toEqual(['bootstrap'])
+  await b.modules.entries.sync(graph(row('a', 'r0', { isolation: 'style' }), row('b')))
+  expect(b.modules.loadCache.get('a')?.isolation.style).toBe(true)
+  expect(b.modules.loadCache.get('b')?.isolation.style).toBe(false)
 })
 
 it('keeps the previous module records active while a failed replacement leaves the old runtime running', async () => {
@@ -355,7 +527,7 @@ it('keeps the previous module records active while a failed replacement leaves t
 it('retains a module that only a running replaced runtime requests when the graph drops it', async () => {
   const effects = { mounted: 0, disposed: 0, hits: 0 }
   const plugin = visible('a', effects)
-  const b = await bench(graph(row('a'), row('b')), {
+  const b = await bench(graph(row('a'), row('b', 'r0', { isolation: 'style' })), {
     a: { ...plugin, factory: (require) => { require('b'); return plugin.factory(require) } },
     b: () => ({ apply() {} }),
   })
@@ -368,6 +540,47 @@ it('retains a module that only a running replaced runtime requests when the grap
   expect(document.querySelectorAll('[data-live=a]')).toHaveLength(1)
   expect(b.modules.loadCache.get('b')).toBe(library)
   expect([...b.modules.activeRecords()]).toContain(library)
+  expect(library.isolation.style).toBe(true)
+  await b.modules.entries.sync(graph())
+  expect([...b.modules.activeRecords()]).not.toContain(library)
+})
+
+it('keeps a providing package that leaves the graph while a remaining entry requested a module it provides', async () => {
+  const lib = { marker: 'lib' }
+  const b = await bench(graph(row('provider', 'r0', { immediately: true }), row('consumer'), row('idle')), {
+    provider: { factory: () => ({ apply() {} }), provides: { lib: () => lib } },
+    consumer: require => ({ apply() {}, lib: require('lib') }),
+    idle: () => ({ apply() {} }),
+  })
+  await b.modules.entries.sync(graph(row('consumer'), row('idle')))
+  // The consumer's record requested the provided id, so the provider stays loaded without its row.
+  expect(b.modules.loadCache.get('lib')).toMatchObject({ ownerId: 'provider', exports: lib })
+  expect(b.modules.loadCache.has('provider')).toBe(true)
+  expect(await b.modules.import('lib')).toBe(lib)
+  // Once no remaining entry requested it, the package and the module it provides leave together.
+  await b.modules.entries.sync(graph(row('idle')))
+  expect([...b.modules.loadCache.keys()]).toEqual(['bootstrap', 'idle'])
+  await expect(b.modules.import('lib')).rejects.toThrow('cannot resolve "lib"')
+})
+
+it('provides again from a rebuilt package: a later request gets the rebuilt module and an earlier requester keeps its own', async () => {
+  let build = 0
+  const consumer: Factory = require => ({ apply() {}, lib: require('lib') })
+  const b = await bench(graph(row('provider', 'r0', { immediately: true }), row('early')), {
+    provider: { factory: () => ({ apply() {} }), provides: { lib: () => ({ build: ++build }) } },
+    early: consumer,
+    late: consumer,
+  })
+  const early = b.modules.loadCache.get('early')!.exports as { lib: unknown }
+  const previous = b.modules.loadCache.get('lib')!
+  expect(early.lib).toEqual({ build: 1 })
+  await b.modules.entries.reload('provider', 'r1')
+  // The previous record left with the replaced runtime; no bundle that holds its exports was materialized again.
+  expect([...b.modules.activeRecords()]).not.toContain(previous)
+  expect(b.modules.loadCache.has('lib')).toBe(false)
+  await b.modules.entries.sync(graph(row('provider', 'r1', { immediately: true }), row('early'), row('late')))
+  expect((b.modules.loadCache.get('late')!.exports as { lib: unknown }).lib).toEqual({ build: 2 })
+  expect((b.modules.loadCache.get('early')!.exports as { lib: unknown }).lib).toBe(previous.exports)
 })
 
 it('replaces an entry whose previous import left no module record', async () => {
@@ -399,13 +612,14 @@ it('stops an obsolete multi-entry application after awaiting removal', async () 
 })
 
 
-it('keeps bootstrap ownership explicit and diagnoses removal without changing entries', async () => {
-  const b = await bench(graph(row('bootstrap')), {})
-  await expect(b.modules.entries.sync(graph())).rejects.toThrow('removing bootstrap module')
+it('rejects bootstrap removal without loading the added package', async () => {
+  const b = await bench(graph(row('bootstrap')), { added: () => ({ apply() {} }) })
+  await expect(b.modules.entries.sync(graph(row('added', 'r0', { isolation: 'style' })))).rejects.toThrow('removing bootstrap module')
   expect([...b.ctx.loader.entries()].map(entry => entry.options.name)).toEqual(['bootstrap'])
-  expect(b.modules.entries.state.getSnapshot().syncing).toBe(false)
-  await b.modules.entries.sync(graph(row('bootstrap')))
+  expect(b.modules.loadCache.has('added')).toBe(false)
+  await b.modules.entries.sync(graph(row('bootstrap'), row('added')))
   expect(b.modules.entries.state.getSnapshot().failures).toEqual([])
+  expect(b.modules.loadCache.get('added')?.isolation.style).toBe(false)
 })
 
 it('retains an unrelated module record while reporting a failed replacement', async () => {
@@ -518,7 +732,7 @@ it.each([false, true])('does not mount a materialized factory after a newer remo
   expect([...b.ctx.loader.entries()]).toHaveLength(0)
 })
 
-it('coalesces an overlapping graph snapshot with the same rebuilt artifact', async () => {
+it.each([false, true])('shares a pending rebuild with the same artifact even when style isolation changes: %s', async (style) => {
   const effects = { mounted: 0, disposed: 0, hits: 0 }
   const b = await bench(graph(row('a')), { a: visible('a', effects) })
   const download = deferred()
@@ -526,9 +740,10 @@ it('coalesces an overlapping graph snapshot with the same rebuilt artifact', asy
   b.arrival(async () => { started.resolve(); await download.promise })
   const rebuilding = b.modules.entries.reload('a', 'r1')
   await started.promise
-  const syncing = b.modules.entries.sync(graph(row('a', 'r1')))
+  const syncing = b.modules.entries.sync(graph(row('a', 'r1', style ? { isolation: 'style' } : {})))
   download.resolve()
   await Promise.all([rebuilding, syncing])
+  expect(b.modules.loadCache.get('a')?.isolation.style).toBe(false)
   expect(b.fetched).toEqual(['/batch', row('a', 'r1').url])
   expect(effects).toEqual({ mounted: 2, disposed: 1, hits: 0 })
 })
@@ -593,7 +808,7 @@ it.each(['graph', 'rebuilt'])('preserves bootstrap and dependent fibers when a %
   for (let retry = 0; retry < 2; retry++) {
     await b.modules.entries.retry()
     expect(b.modules.entries.state.getSnapshot().failures).toEqual([
-      { id: 'bootstrap', message: 'Error: client-modules: replacing bootstrap module bootstrap requires a page reload' },
+      { id: 'bootstrap', message: 'client-modules: replacing bootstrap module bootstrap requires a page reload' },
     ])
   }
   expect([...b.ctx.loader.entries()].map(entry => entry.fiber)).toEqual(fibers)
@@ -684,7 +899,7 @@ describe('Host release changes', () => {
     const listener = vi.fn()
     const unsubscribe = b.modules.entries.releaseChange.subscribe(listener)
     // A different commit of the same version is another release.
-    await b.modules.entries.sync(built(r2, row('pet', 'r1'), row('cat')))
+    await b.modules.entries.sync(built(r2, row('pet', 'r1', { isolation: 'style' }), row('cat')))
     await b.modules.entries.reload('pet', 'r2')
     expect(effects).toEqual({ mounted: 1, disposed: 0, hits: 0 })
     expect(b.modules.loadCache.has('cat')).toBe(false)

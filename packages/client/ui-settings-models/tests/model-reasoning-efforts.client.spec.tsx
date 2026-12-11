@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-/** Reasoning levels of hand-declared pi-ai models: echo, level rows, API values, refusals, and placement. */
+/** Reasoning levels of pi-ai models: echo, level rows, API values, refusals, and placement. */
 import { useState } from 'react'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -13,7 +13,7 @@ import { en } from '../src/client/locales.ts'
 afterEach(cleanup)
 
 const t = (key: keyof typeof en): string => en[key]
-const DEFAULTS = { off: null, low: 'low', medium: 'medium', high: 'high' }
+const DEFAULTS = { low: 'low', medium: 'medium', high: 'high' }
 /** The levels llm-pi-ai's schema lists today. */
 const LEVELS = ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']
 
@@ -68,13 +68,13 @@ describe('ModelReasoningEfforts', () => {
     expect(screen.queryByText(en.modelReasoningValueRequired)).toBeNull()
   })
 
-  it('turns on with off, low, medium, and high while keeping other fields', () => {
+  it('turns on with low, medium, and high, leaving Off to be added, while keeping other fields', () => {
     const { writes } = renderGroup({ id: 'chat', contextWindow: 131072, compat: { supportsDeveloperRole: false } })
     fireEvent.click(toggle())
     expect(writes.at(-1)).toEqual({
       id: 'chat', contextWindow: 131072, compat: { supportsDeveloperRole: false }, reasoningEfforts: DEFAULTS,
     })
-    expect(levels()).toEqual(['off', 'low', 'medium', 'high'])
+    expect(levels()).toEqual(['low', 'medium', 'high'])
   })
 
   it('removes the field when switched off and starts from the defaults when switched back on', () => {
@@ -177,10 +177,12 @@ describe('ModelReasoningEfforts', () => {
   it('offers the levels it is given, seeding only the defaults the list names', () => {
     const { efforts } = renderGroup({ id: 'gateway' }, { levels: ['off', 'low', 'high', 'ultra'] })
     fireEvent.click(toggle())
-    expect(entriesOf(efforts())).toEqual([['off', null], ['low', 'low'], ['high', 'high']])
-    expect([...select(3).options].map(option => option.value)).toEqual(['high', 'ultra'])
+    expect(entriesOf(efforts())).toEqual([['low', 'low'], ['high', 'high']])
+    expect([...select(2).options].map(option => option.value)).toEqual(['off', 'high', 'ultra'])
     fireEvent.click(add())
-    expect(levels()).toEqual(['off', 'low', 'high', 'ultra'])
+    expect(levels()).toEqual(['low', 'high', 'ultra'])
+    fireEvent.click(add())
+    expect(entriesOf(efforts())).toEqual([['low', 'low'], ['high', 'high'], ['ultra', 'ultra'], ['off', null]])
     expect(add().disabled).toBe(true)
   })
 
@@ -293,7 +295,7 @@ describe('reasoning levels in the model list', () => {
       return (
         <ModelListEditor
           models={models} onChange={(next) => { writes.push(next); setModels(next) }} reasoningLevels={LEVELS}
-          probe={{ settingsNs: 'llm-pi-ai' }} operations={operations} disabled={false} t={t} onBusyChange={() => {}}
+          probe={{ settingsNs: 'llm-pi-ai' }} operations={operations} disabled={false} attempt={0} t={t} onBusyChange={() => {}}
         />
       )
     }
@@ -325,14 +327,26 @@ describe('reasoning levels in the model list', () => {
     expect(writes.at(-1)).toEqual([{ id: 'b', reasoningEfforts: DEFAULTS }])
   })
 
+  it('edits a catalog route row', () => {
+    const writes: DeepSeekModelDraft[][] = []
+    render(<ModelListEditor
+      models={[{ id: 'gpt-5' }]} onChange={(next) => { writes.push(next) }} catalogProvider="openai" reasoningLevels={LEVELS}
+      probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }}
+      operations={operations} disabled={false} attempt={0} t={t} onBusyChange={() => {}}
+    />)
+    fireEvent.click(screen.getByRole('button', { name: `${en.modelAdvanced} 1` }))
+    fireEvent.click(toggle())
+    expect(writes.at(-1)).toEqual([{ id: 'gpt-5', reasoningEfforts: DEFAULTS }])
+  })
+
   it.each([
     ['without a level list', undefined],
     ['with an empty level list', []],
-  ])('shows no reasoning control %s, leaving catalog rows to the installed catalog', (_label, reasoningLevels) => {
+  ])('shows no reasoning control %s', (_label, reasoningLevels) => {
     render(<ModelListEditor
       models={[{ id: 'gpt-5' }]} onChange={vi.fn()} catalogProvider="openai" reasoningLevels={reasoningLevels}
       probe={{ settingsNs: 'llm-pi-ai', provider: 'openai' }}
-      operations={operations} disabled={false} t={t} onBusyChange={() => {}}
+      operations={operations} disabled={false} attempt={0} t={t} onBusyChange={() => {}}
     />)
     fireEvent.click(screen.getByRole('button', { name: `${en.modelAdvanced} 1` }))
     expect(screen.getByRole('group', { name: `${en.modelInputTypes} 1` })).toBeTruthy()

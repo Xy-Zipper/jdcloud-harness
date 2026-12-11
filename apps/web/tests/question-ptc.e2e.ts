@@ -8,7 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import type { ToolCallId } from '@deepseek-ai/dsh-llm/types'
 import type { ReplayEntry } from '@deepseek-ai/dsh-llm-replay'
-import type {} from '@deepseek-ai/dsh-tool-executor-ptc/types'
+import type {} from '@deepseek-ai/dsh-tool-registry-ptc/types'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
 import { launchWebScaffold, watchConsole, webSnapshotMode, type WebScaffold } from './scaffold.ts'
 import { connectFreshWorkspace, newEnglishPage } from './support.ts'
@@ -16,7 +16,7 @@ import { connectFreshWorkspace, newEnglishPage } from './support.ts'
 const question = 'Which PTC answer should remain visible?'
 const args = JSON.stringify({
   description: 'Ask for a retained answer',
-  code: `return await tools.ask_user_question(${JSON.stringify({ questions: [{
+  code: `await tools.ask_user_question(${JSON.stringify({ questions: [{
     id: 'choice', question, options: [{ label: 'Blue' }, { label: 'Green' }],
   }] })});`,
 })
@@ -74,6 +74,11 @@ describe.skipIf(webSnapshotMode() === 'record')('web e2e: PTC answered question'
     await input.fill('Ask me which color to retain.')
     await input.press('Enter')
     const composer = page.locator('[data-question-key]')
+    await composer.waitFor({ state: 'visible' })
+    // The program call stays collapsed while it waits for the answer, so the question surface is the
+    // only thing the sub-call adds to the conversation.
+    const program = page.locator('[data-program-call="run_code"]')
+    expect(await program.locator('[data-disclosure-row]').first().getAttribute('aria-expanded')).toBe('false')
     await composer.getByRole('radio', { name: 'Blue', exact: true }).click()
     await composer.getByRole('button', { name: 'Submit', exact: true }).click()
     await settled

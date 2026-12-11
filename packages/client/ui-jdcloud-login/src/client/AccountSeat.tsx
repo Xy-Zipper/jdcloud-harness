@@ -1,12 +1,12 @@
 /** JDCloud account summary rendered in the sidebar account seat. */
 
-import { useState } from 'react'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { useCallback, useState } from 'react'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { JdcloudAuthStatus } from '@deepseek-ai/dsh-api-jdcloud-auth-controller/types'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar/client'
 import {
   IconChevronDownOutlineRegular, IconUserOutlineRegular, Menu, type MenuEntry,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { NS } from './locales.ts'
 import css from './AccountSeat.module.css'
 
@@ -50,24 +50,26 @@ export function AccountSeat({ wide, status, logout, switchCorp, t }: JdcloudAcco
   const [error, setError] = useState<string | null>(null)
 
   const busy = loggingOut || switchingCorpId !== null
+  const closeMenu = useCallback(() => { setOpen(false) }, [])
+  const toggleMenu = useCallback(() => { setOpen(value => !value) }, [])
 
-  const runLogout = async (): Promise<void> => {
+  const runLogout = useCallback(async (): Promise<void> => {
     setLoggingOut(true)
     setError(null)
     const result = await logout()
     if (result.ok) return
     setError(result.error || t('defaultError'))
     setLoggingOut(false)
-  }
+  }, [logout, t])
 
-  const runSwitch = async (corpId: string): Promise<void> => {
+  const runSwitch = useCallback(async (corpId: string): Promise<void> => {
     setSwitchingCorpId(corpId)
     setError(null)
     const result = await switchCorp(corpId)
     if (result.ok) return
     setError(result.error || t('switchTenantFailed'))
     setSwitchingCorpId(null)
-  }
+  }, [switchCorp, t])
 
   const items: MenuEntry[] = [
     ...(error === null ? [] : [{ type: 'label' as const, id: 'error', text: error }]),
@@ -88,20 +90,20 @@ export function AccountSeat({ wide, status, logout, switchCorp, t }: JdcloudAcco
     danger: true,
   }]
 
-  const onSelect = (id: string): void => {
+  const onSelect = useCallback((id: string): void => {
     if (id === LOGOUT_ID) {
       void runLogout()
       return
     }
     void runSwitch(id.slice(CORP_ID_PREFIX.length))
-  }
+  }, [runLogout, runSwitch])
 
   return (
     <div className={css.root}>
       <Menu
         className={css.menu}
         open={open}
-        onClose={() => { setOpen(false) }}
+        onClose={closeMenu}
         items={items}
         footer={footer}
         listClassName={css.tenantViewport}
@@ -117,7 +119,7 @@ export function AccountSeat({ wide, status, logout, switchCorp, t }: JdcloudAcco
             aria-haspopup="menu"
             aria-expanded={open}
             aria-label={t('accountAria', { username: status.username, corpName: status.corpName })}
-            onClick={() => { setOpen(value => !value) }}
+            onClick={toggleMenu}
           >
             <span className={css.icon} aria-hidden="true"><IconUserOutlineRegular size={wide ? 18 : 20} /></span>
             {wide && (

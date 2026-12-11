@@ -32,7 +32,7 @@ interface FunctionReference {
   readonly label: string
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** Copy for JDCloud writable-menu selection and stale-tag errors. */
     'jdcloud.lowcodeActions': JdcloudLowcodeActionKey

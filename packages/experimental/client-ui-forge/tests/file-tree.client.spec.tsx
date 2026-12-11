@@ -6,14 +6,15 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { ForgeDiffFile } from '../src/types.ts'
 import { ChangedFiles, ChangedFilesMenu, type ChangedFilesState } from '../src/client/ChangedFiles.tsx'
-import { changedFileTree, filesInTreeOrder, filterFileTree } from '../src/client/file-tree.ts'
+import { countsColumn } from '../src/client/DiffFile.tsx'
+import { changedFileTree, filesInTreeOrder, filterFileTree, viewedNodes } from '../src/client/file-tree.ts'
 import { en } from '../src/client/locales.ts'
 import { FileTreePane } from '../src/client/FileTreePane.tsx'
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
 
 function file(path: string, previousPath: string | null = null): ForgeDiffFile {
-  return { path, previousPath, status: previousPath === null ? 'modified' : 'renamed', binary: false, oversized: false, untracked: false, layer: 'implementation', digest: 'digest', additions: 1, deletions: 0, hunks: [] }
+  return { path, previousPath, status: previousPath === null ? 'modified' : 'renamed', binary: false, oversized: false, untracked: false, submodule: false, layer: 'implementation', digest: 'digest', additions: 1, deletions: 0, hunks: [] }
 }
 
 it('compacts directory chains, sorts directories before files, and keeps identical basenames distinct', () => {
@@ -25,6 +26,48 @@ it('compacts directory chains, sorts directories before files, and keeps identic
   expect(filterFileTree(tree, 'missing')).toEqual([])
   expect(changedFileTree([])).toEqual([])
   expect(filesInTreeOrder([])).toEqual([])
+})
+
+it('finds the viewed files and the directories whose every file is viewed', () => {
+  const tree = changedFileTree([file('z.ts'), file('src/client/b.ts'), file('src/client/a.ts'), file('src/server/c.ts'), file('docs/a.ts')])
+  expect([...viewedNodes(tree, new Set(['src/client/a.ts', 'src/client/b.ts', 'z.ts', 'docs/missing.ts']))].sort())
+    .toEqual(['src/client', 'src/client/a.ts', 'src/client/b.ts', 'z.ts'])
+  expect([...viewedNodes(tree, new Set(['src/client/a.ts', 'src/client/b.ts', 'src/server/c.ts']))].sort())
+    .toEqual(['src', 'src/client', 'src/client/a.ts', 'src/client/b.ts', 'src/server', 'src/server/c.ts'])
+  expect(viewedNodes(tree, new Set()).size).toBe(0)
+})
+
+it('draws viewed files and fully viewed directories subdued and says so to assistive technology', () => {
+  const files = [file('src/a.ts'), file('src/b.ts'), file('z.ts')]
+  const props = { files, t: makeTranslate(en), filter: vi.fn(), toggle: vi.fn(), jump: vi.fn(), state: { query: '', collapsed: {}, selected: null } }
+  const view = render(<ChangedFiles {...props} viewed={new Set(['src/a.ts'])} />)
+  const row = (path: string): HTMLElement => view.getByRole('button', { name: path })
+  expect([row('src').hasAttribute('data-viewed'), row('src/a.ts').hasAttribute('data-viewed'), row('src/b.ts').hasAttribute('data-viewed')])
+    .toEqual([false, true, false])
+  expect(row('src/a.ts').getAttribute('aria-description')).toBe(en['viewed.label'])
+  view.rerender(<ChangedFiles {...props} viewed={new Set(['src/a.ts', 'src/b.ts'])} />)
+  expect(row('src').getAttribute('aria-description')).toBe(en['viewed.directory'])
+  expect(row('z.ts').hasAttribute('aria-description')).toBe(false)
+  view.rerender(<ChangedFiles {...props} />)
+  expect(view.container.querySelectorAll('[data-viewed]')).toHaveLength(0)
+})
+
+it('sizes the deleted count to the widest of every file, and keeps that width while a filter hides rows', () => {
+  const counted = (path: string, additions: number, deletions: number, binary = false): ForgeDiffFile =>
+    ({ ...file(path), additions, deletions, binary })
+  // The widest deleted count is `−1,204`; a binary file draws a label instead of counts.
+  const files = [counted('a.ts', 8, 1204), counted('b.ts', 37, 0), counted('c.png', 99_999, 99_999, true)]
+  expect(countsColumn(files)).toEqual({ '--forge-deleted-width': '6ch' })
+  expect(countsColumn([counted('c.png', 9, 9, true)])).toEqual({ '--forge-deleted-width': '0ch' })
+
+  const props = { files, t: makeTranslate(en), filter: vi.fn(), toggle: vi.fn(), jump: vi.fn() }
+  const view = render(<ChangedFiles {...props} state={{ query: '', collapsed: {}, selected: null }} />)
+  const width = (): string => view.container.querySelector<HTMLElement>('[data-forge-file-tree] > :last-child')!.style.getPropertyValue('--forge-deleted-width')
+  expect(width()).toBe('6ch')
+  expect(view.getByRole('button', { name: 'a.ts' }).textContent).toBe('a.ts+8−1,204')
+  view.rerender(<ChangedFiles {...props} state={{ query: 'b.ts', collapsed: {}, selected: null }} />)
+  expect(view.queryByRole('button', { name: 'a.ts' })).toBeNull()
+  expect(width()).toBe('6ch')
 })
 
 it('matches renamed paths and keeps file names containing backslashes literal', () => {
@@ -197,6 +240,19 @@ it('bounds pointer and keyboard resizing, retains hidden width, and stops cancel
     view.unmount()
     expect(disconnect).toHaveBeenCalled()
   } finally { vi.unstubAllGlobals() }
+})
+
+it('keeps the width the cell above the tree needs as its least width', () => {
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockImplementation(() => 1000)
+  const props = { files: [file('a.ts')], state: { query: '', collapsed: {}, selected: null }, t: makeTranslate(en), filter: vi.fn(), toggle: vi.fn(), jump: vi.fn(), id: 'tree', onWidth: vi.fn() }
+  const view = render(<FileTreePane {...props} position="left" least={276} />)
+  const handle = view.getByRole('separator')
+  expect([handle.getAttribute('aria-valuemin'), handle.getAttribute('aria-valuenow')]).toEqual(['276', '276'])
+  expect(props.onWidth).toHaveBeenLastCalledWith(276)
+  fireEvent.keyDown(handle, { key: 'Home' })
+  expect(handle.getAttribute('aria-valuenow')).toBe('276')
+  view.rerender(<FileTreePane {...props} position="left" least={150} />)
+  expect([handle.getAttribute('aria-valuemin'), handle.getAttribute('aria-valuenow')]).toEqual(['200', '276'])
 })
 
 it('can mount into a detached fragment without measuring a nonexistent parent element', () => {

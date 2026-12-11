@@ -1,8 +1,9 @@
 /**
  * Filesystem Service Definition for one execution world. Backends own stable target
- * identity, process paths and file URIs, containment, text reads, decoding,
- * binary rejection, and atomic mutations. Read windows and
- * observed-state policy stay in consumer and policy plugins; `editText`
+ * identity, process paths and file URIs, containment, text and byte reads, decoding
+ * and binary rejection where text is required, and atomic mutations — text
+ * writes and verbatim byte writes — over the same locking and version guards. Read
+ * windows and observed-state policy stay in consumer and policy plugins; `editText`
  * remains here so version check, literal match, and rewrite share one critical
  * section.
  * @module @deepseek-ai/dsh-fs
@@ -13,7 +14,6 @@ import type { SandboxExecutionPolicy, SandboxMode } from '@deepseek-ai/dsh-sandb
 import type { PatchHunk } from '@deepseek-ai/dsh-fs-patch'
 import { FsError } from './types.ts'
 import type {
-  FsByteWriteOutcome,
   FsDeleteOutcome,
   FsMoveOutcome,
   FsDirEntry,
@@ -25,6 +25,7 @@ import type {
   FsTarget,
   FsVersion,
   FsWriteIntent,
+  FsWriteBytesOutcome,
   FsWriteOutcome,
 } from './types.ts'
 
@@ -35,7 +36,7 @@ export {
   FsTargetKey,
   FsVersion,
 } from './types.ts'
-export type { FsByteWriteOutcome,
+export type {
   FsDeleteOutcome,
   FsMoveOutcome,
   FsMoveSourceFailure,
@@ -48,6 +49,7 @@ export type { FsByteWriteOutcome,
   FsPathInfo,
   FsTarget,
   FsWriteIntent,
+  FsWriteBytesOutcome,
   FsWriteOutcome,
 } from './types.ts'
 
@@ -63,6 +65,8 @@ declare module '@deepseek-ai/cordis' {
      * that returns an intent owns the decision rather than composing with peers.
      * @param target - the resolved target about to be written.
      * @param actor - the opaque tool-execution context the decider keys off.
+     *   When it is a tool execution whose `environment` is set, the target
+     *   belongs to that environment's files, not `ctx.fs`.
      * @mode waterfall
      */
     'fs/write-intent'(target: FsTarget, actor: object | undefined, next: () => FsWriteIntent | undefined | Promise<FsWriteIntent | undefined>): Promise<FsWriteIntent | undefined>
@@ -71,6 +75,8 @@ declare module '@deepseek-ai/cordis' {
      * `next()` yields an unconditional edit; the first returned guard wins.
      * @param target - the resolved target about to be edited.
      * @param actor - the opaque tool-execution context the decider keys off.
+     *   When it is a tool execution whose `environment` is set, the target
+     *   belongs to that environment's files, not `ctx.fs`.
      * @mode waterfall
      */
     'fs/edit-intent'(target: FsTarget, actor: object | undefined, next: () => { version: FsVersion } | undefined | Promise<{ version: FsVersion } | undefined>): Promise<{ version: FsVersion } | undefined>
@@ -79,6 +85,8 @@ declare module '@deepseek-ai/cordis' {
      * Calling next() delegates to an unconditional deletion.
      * @param target - the resolved source about to be removed.
      * @param actor - the opaque tool-execution context used to select observed state.
+     *   When it is a tool execution whose `environment` is set, the target
+     *   belongs to that environment's files, not `ctx.fs`.
      * @mode waterfall
      */
     'fs/delete-intent'(target: FsTarget, actor: object | undefined, next: () => { version: FsVersion } | undefined | Promise<{ version: FsVersion } | undefined>): Promise<{ version: FsVersion } | undefined>
@@ -89,6 +97,8 @@ declare module '@deepseek-ai/cordis' {
      * @param target - the target whose presence or absence was observed.
      * @param observation - present with its version, or confirmed absent.
      * @param actor - the observing tool-execution context; undefined records nothing useful.
+     *   When it is a tool execution whose `environment` is set, the target
+     *   belongs to that environment's files, not `ctx.fs`.
      * @mode emit
      */
     'fs/observed'(target: FsTarget, observation: FsObservation, actor: object | undefined): void
@@ -290,6 +300,36 @@ export abstract class FileSystem extends Service {
   ): Promise<FsWriteOutcome>
 
   /**
+   * Atomically create or replace one file from exact bytes: no decoding, no
+   * newline normalization, no diff basis. The bytes are stored as given, which
+   * is how a consumer materializes content it already holds — a downloaded
+   * attachment, a rendered document — inside this execution world. Backends
+   * that cannot store arbitrary bytes keep this default rejection.
+   * @param target - the resolved target to write.
+   * @param data - the exact bytes to store.
+   * @param expected - the write intent guarding the write; omit for unconditional.
+   * @param signal - aborts before atomic publication takes effect.
+   * @param sandboxPolicy - the per-call mode and workspace root this write
+   *   runs under; a sandboxing backend fences the write by it, the bare backend
+   *   ignores it. Omit to leave the backend its own default.
+   * @returns the outcome, including the version the write produced.
+   */
+  writeBytes(
+    target: FsTarget,
+    data: Uint8Array,
+    expected?: FsWriteIntent,
+    signal?: AbortSignal,
+    sandboxPolicy?: SandboxExecutionPolicy,
+  ): Promise<FsWriteBytesOutcome> {
+    void target
+    void data
+    void expected
+    void signal
+    void sandboxPolicy
+    return Promise.reject(new FsError('This filesystem provider cannot write bytes.', 'FS_IO_ERROR'))
+  }
+
+  /**
    * Atomically edit literal text. When supplied, the version guard is checked
    * before matching so stale content reports `FS_STALE_VERSION`; omission edits
    * the current content without a freshness precondition.
@@ -377,27 +417,6 @@ export abstract class FileSystem extends Service {
     signal?: AbortSignal,
     sandboxPolicy?: SandboxExecutionPolicy,
   ): Promise<FsMoveOutcome>
-
-
-  /**
-   * Atomically create or replace raw bytes. `expected` guards intent and
-   * staleness; omission allows unconditional overwrite.
-   * @param target - the resolved target to write.
-   * @param content - the complete new file content.
-   * @param expected - the write intent guarding the write; omit for unconditional.
-   * @param signal - aborts before atomic publication takes effect.
-   * @param sandboxPolicy - the per-call mode and workspace root this write
-   *   runs under; a sandboxing backend fences the write by it, the bare backend
-   *   ignores it. Omit to leave the backend its own default.
-   * @returns the operation and version produced by the write.
-   */
-  abstract writeBytes(
-    target: FsTarget,
-    content: Uint8Array,
-    expected?: FsWriteIntent,
-    signal?: AbortSignal,
-    sandboxPolicy?: SandboxExecutionPolicy,
-  ): Promise<FsByteWriteOutcome>
 }
 
 export default FileSystem

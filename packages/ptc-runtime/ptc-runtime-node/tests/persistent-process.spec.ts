@@ -24,7 +24,7 @@ async function setup(limit = 4096, chdir: (cwd: string) => void = () => {}, prog
     initialized: async () => {},
     invoke: async (global, name, args) => {
       seen.push({ type: 'call', global, name, args })
-      return encodePtcJsonWire(42)
+      return { value: encodePtcJsonWire(42) }
     },
     log: (text) => { seen.push({ type: 'log', text }) },
     image: () => {},
@@ -54,7 +54,7 @@ it('runs initialization before the program in the same REPL and discards its com
   const namespaces = [{ global: 'tools', names: ['echo'] }]
   const initialization = 'globalThis.helper ??= { read: () => tools.echo({}) }; inspect("initialize"); helper'
   expect(decodePtcJsonWire((await h.run('var saved = helper; await helper.read()', namespaces, 1024, initialization)).value)).toBe(42)
-  h.setCall(async () => encodePtcJsonWire(43))
+  h.setCall(async () => ({ value: encodePtcJsonWire(43) }))
   expect(decodePtcJsonWire((await h.run('({ value: await helper.read(), same: helper === saved })', namespaces)).value))
     .toEqual({ value: 43, same: true })
   expect(h.seen.filter(item => item.type === 'log').map(item => item.text)).toEqual(['initialize\n'])
@@ -81,15 +81,15 @@ it('does not adopt a REPL completion Promise without explicit await', async () =
   expect(decodePtcJsonWire((await h.run('await Promise.resolve(42)')).value)).toBe(42)
 })
 
-it('prevents the program after initialization exceptions and output overflow', async () => {
+it('prevents the program after initialization exceptions but continues after output truncation', async () => {
   const h = await setup()
   await h.run('var entered = 0;')
   expect((await h.run('entered++', [], 4096, 'const =')).error?.kind).toBe('exception')
   const failed = await h.run('entered++', [], 1024, 'throw "initialization failed"')
   expect(failed.error?.kind).toBe('exception')
   expect(failed.error?.message).toContain('initialization failed')
-  expect((await h.run('entered++', [], 64, 'inspect("x".repeat(100))')).error?.kind).toBe('output-limit')
-  expect(decodePtcJsonWire((await h.run('entered')).value)).toBe(0)
+  expect((await h.run('entered++', [], 64, 'inspect("x".repeat(100))')).error).toBeUndefined()
+  expect(decodePtcJsonWire((await h.run('entered')).value)).toBe(1)
 })
 
 it('does not resume the program after initialization reports an asynchronous failure', async () => {
@@ -104,8 +104,8 @@ it('does not resume the program after initialization reports an asynchronous fai
 it('does not start the program when initialization catches a revoked binding', async () => {
   const h = await setup()
   const entered: PromiseWithResolvers<void> = Promise.withResolvers()
-  const pending = Promise.withResolvers<ReturnType<typeof encodePtcJsonWire>>()
-  onTestFinished(() => { pending.resolve(encodePtcJsonWire(null)) })
+  const pending = Promise.withResolvers<Awaited<ReturnType<HostMethods['invoke']>>>()
+  onTestFinished(() => { pending.resolve({ value: encodePtcJsonWire(null) }) })
   h.setCall(() => { entered.resolve(); return pending.promise })
   const first = h.run('globalThis.programRan = true', [{ global: 'tools', names: ['echo'] }], 1024,
     'try { await tools.echo({}) } catch {}')
@@ -264,11 +264,11 @@ it('ignores output and rejects new tool calls from a completed evaluation', asyn
 
 it.each(['resolve', 'reject'] as const)('rejects an unfinished binding once when a completed program receives a late %s', async (outcome) => {
   const h = await setup()
-  const pending = Promise.withResolvers<ReturnType<typeof encodePtcJsonWire>>()
-  onTestFinished(() => { pending.resolve(encodePtcJsonWire(null)) })
+  const pending = Promise.withResolvers<Awaited<ReturnType<HostMethods['invoke']>>>()
+  onTestFinished(() => { pending.resolve({ value: encodePtcJsonWire(null) }) })
   h.setCall(() => pending.promise)
   await h.run('let effects = []; void tools.echo({}).then(() => effects.push("then")).catch(() => effects.push("catch")).finally(() => effects.push("finally"));', [{ global: 'tools', names: ['echo'] }])
-  if (outcome === 'resolve') pending.resolve(encodePtcJsonWire(42))
+  if (outcome === 'resolve') pending.resolve({ value: encodePtcJsonWire(42) })
   else pending.reject(new Error('late failure'))
   await setImmediate()
   expect(decodePtcJsonWire((await h.run('effects')).value)).toEqual(['catch', 'finally'])
@@ -276,9 +276,9 @@ it.each(['resolve', 'reject'] as const)('rejects an unfinished binding once when
 
 it.each([['resolve', 'repl'], ['reject', 'repl'], ['resolve', 'script'], ['reject', 'script']] as const)('revokes an awaiting program after a late %s in %s', async (outcome, format) => {
   const h = await setup(4096, undefined, format)
-  const pending = Promise.withResolvers<ReturnType<typeof encodePtcJsonWire>>()
+  const pending = Promise.withResolvers<Awaited<ReturnType<HostMethods['invoke']>>>()
   const started: PromiseWithResolvers<void> = Promise.withResolvers()
-  onTestFinished(() => { pending.resolve(encodePtcJsonWire(null)) })
+  onTestFinished(() => { pending.resolve({ value: encodePtcJsonWire(null) }) })
   h.setCall(() => { started.resolve(); return pending.promise })
   const declarations = [{ global: 'tools', names: ['echo'] }]
   await h.peer.revoke()
@@ -287,7 +287,7 @@ it.each([['resolve', 'repl'], ['reject', 'repl'], ['resolve', 'script'], ['rejec
   await h.peer.revoke()
   expect(await first).toEqual({})
   await h.peer.revoke()
-  if (outcome === 'resolve') pending.resolve(encodePtcJsonWire(42))
+  if (outcome === 'resolve') pending.resolve({ value: encodePtcJsonWire(42) })
   else pending.reject(new Error('late failure'))
   await setImmediate()
   expect(decodePtcJsonWire((await h.run('({ kept, effects })')).value)).toEqual({ kept: 42, effects: ['catch', 'finally'] })
@@ -298,7 +298,7 @@ it.each([['resolve', 'repl'], ['reject', 'repl'], ['resolve', 'script'], ['rejec
 it.each(['repl', 'script'] as const)('rejects a binding result followed by revocation before %s user code resumes', async (format) => {
   const h = await setup(4096, undefined, format)
   const request = Promise.withResolvers<string>()
-  const response = Promise.withResolvers<ReturnType<typeof encodePtcJsonWire>>()
+  const response = Promise.withResolvers<Awaited<ReturnType<HostMethods['invoke']>>>()
   h.setCall(() => response.promise)
   const wire = rawPeer(h.host, (message) => {
     if (typeof message === 'object' && message !== null && 'm' in message && message.m === 'invoke'
@@ -308,13 +308,13 @@ it.each(['repl', 'script'] as const)('rejects a binding result followed by revoc
   try {
     const id = await request.promise
     await Promise.all([
-      wire.send({ t: 's', i: id, r: encodePtcJsonWire(42) }),
+      wire.send({ t: 's', i: id, r: { value: encodePtcJsonWire(42) } }),
       wire.send({ t: 'q', m: 'revoke', a: [] }),
     ])
     expect(await first).toEqual({})
     expect(decodePtcJsonWire((await h.run('effects')).value)).toEqual(['catch', 'finally'])
   } finally {
-    response.resolve(encodePtcJsonWire(null))
+    response.resolve({ value: encodePtcJsonWire(null) })
     wire.close()
     await first
   }
@@ -360,6 +360,105 @@ it('ignores a REPL asynchronous diagnostic after its evaluation has completed', 
   await setImmediate()
   expect(decodePtcJsonWire((await h.run('2')).value)).toBe(2)
   expect(h.seen.filter(message => message.type === 'done')).toHaveLength(2)
+})
+
+it('routes process-level unhandledRejection and uncaughtException to active or next evaluation without crashing', async () => {
+  const listeners = new Map<string, Set<(error: unknown) => void>>()
+  const first = new PassThrough()
+  const second = new PassThrough()
+  const child = Duplex.from({ readable: first, writable: second })
+  const host = Duplex.from({ readable: second, writable: first })
+  child.on('error', () => {})
+  host.on('error', () => {})
+  const state = {
+    env: {}, stdout: { write: () => true }, stderr: { write: () => true }, chdir: () => {},
+    on: (event: 'unhandledRejection' | 'uncaughtException', listener: (error: unknown) => void) => {
+      let set = listeners.get(event)
+      if (!set) { set = new Set(); listeners.set(event, set) }
+      set.add(listener)
+    },
+    off: (event: 'unhandledRejection' | 'uncaughtException', listener: (error: unknown) => void) => { listeners.get(event)?.delete(listener) },
+    emitProcessError: (event: 'unhandledRejection' | 'uncaughtException', error: unknown) => {
+      for (const listener of listeners.get(event) ?? []) listener(error)
+    },
+  }
+  const logs: string[] = []
+  const ready = Promise.withResolvers<true>()
+  const peer = createProcessRpc<ProgramMethods, HostMethods>(host, 4096, {
+    ready: () => { ready.resolve(true) },
+    initialized: async () => {},
+    invoke: async () => ({ value: encodePtcJsonWire(null) }),
+    log: (text) => { logs.push(text) },
+    image: () => {},
+    outputLimit: () => {},
+  }, ['revoke'], () => {})
+  const main = runPersistentMain(child, 4096, state)
+  try {
+    await ready.promise
+    // 1. A single oversized idle error fits within maxMessageBytes (including RPC envelope and JSON escapes) without protocol failure.
+    state.emitProcessError('uncaughtException', new Error('"\n'.repeat(3000)))
+    state.emitProcessError('uncaughtException', new Error('overflow-dropped'))
+    const afterOversized = await peer.run('/', { code: '1 + 1', namespaces: [], maxOutputBytes: 8192, retainsState: true })
+    expect(decodePtcJsonWire(afterOversized.value)).toBe(2)
+    expect(logs.join('')).toContain('[background async error]')
+    expect(logs.join('')).not.toContain('overflow-dropped')
+
+    // 1b. Multiple smaller idle errors fit within the remaining budget, and overflow entries are dropped.
+    logs.length = 0
+    state.emitProcessError('unhandledRejection', new Error('idle boom'))
+    state.emitProcessError('uncaughtException', new Error('x'.repeat(5000)))
+    state.emitProcessError('uncaughtException', new Error('second-overflow'))
+    const afterIdle = await peer.run('/', { code: '2 + 2', namespaces: [], maxOutputBytes: 8192, retainsState: true })
+    expect(decodePtcJsonWire(afterIdle.value)).toBe(4)
+    expect(logs.join('')).toContain('idle boom')
+    expect(logs.join('')).toContain('x'.repeat(100))
+    expect(logs.join('')).not.toContain('x'.repeat(5000))
+    expect(logs.join('')).not.toContain('second-overflow')
+
+    // 2. Active evaluation receives process-level async failure without ALS.
+    const pending = peer.run('/', { code: 'await new Promise(() => {})', namespaces: [], maxOutputBytes: 4096, retainsState: true })
+    await setImmediate()
+    state.emitProcessError('unhandledRejection', new Error('active process rejection'))
+    expect((await pending).error?.message).toContain('active process rejection')
+
+    // 3. ALS-bound active failure settles, and reusable completed ALS-bound failure is buffered for the next call.
+    logs.length = 0
+    const alsActive = await peer.run('/', {
+      code: 'setImmediate(() => process.emitProcessError("unhandledRejection", new Error("als active"))); await new Promise(() => {})',
+      namespaces: [], maxOutputBytes: 4096, retainsState: true,
+    })
+    expect(alsActive.error?.message).toContain('als active')
+    await peer.run('/', {
+      code: 'let fire; globalThis.__fire = () => fire(); new Promise(r => { fire = r }).then(() => process.emitProcessError("unhandledRejection", new Error("als completed")))',
+      namespaces: [], maxOutputBytes: 4096, retainsState: true,
+    })
+    await peer.run('/', { code: 'globalThis.__fire(); await new Promise(r => setImmediate(r))', namespaces: [], maxOutputBytes: 4096, retainsState: true })
+    const afterCompleted = await peer.run('/', {
+      code: '42',
+      namespaces: [], maxOutputBytes: 4096, retainsState: true,
+    })
+    expect(afterCompleted.error).toBeUndefined()
+    expect(decodePtcJsonWire(afterCompleted.value)).toBe(42)
+    expect(logs.join('')).toContain('[background async error]')
+    expect(logs.join('')).toContain('als completed')
+
+    // 4. Non-reusable completed ALS-bound failure is ignored and not buffered.
+    logs.length = 0
+    await peer.run('/', {
+      code: 'setTimeout(() => process.emitProcessError("unhandledRejection", new Error("non-reusable completed")), 0)',
+      namespaces: [], maxOutputBytes: 4096, retainsState: false,
+    })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    await peer.run('/', { code: '1', namespaces: [], maxOutputBytes: 4096, retainsState: true })
+    expect(logs.join('')).not.toContain('non-reusable completed')
+  } finally {
+    peer.$close()
+    host.destroy()
+    child.destroy()
+    await main
+    expect(listeners.get('unhandledRejection')?.size ?? 0).toBe(0)
+    expect(listeners.get('uncaughtException')?.size ?? 0).toBe(0)
+  }
 })
 
 

@@ -12,18 +12,21 @@ import { Context } from '@deepseek-ai/cordis'
 import { scopeTarget } from '@deepseek-ai/dsh-scope'
 import { randomUUID } from 'node:crypto'
 import AgentRegistry, { type Agent, type AgentHandle } from '@deepseek-ai/dsh-agent'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies, unsupportedInbox, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { MemorySessionDataService, createLiveSession, createUnpublishedSession, mountAgentLoopTestDependencies, unsupportedInbox, unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 
-import SessionStore, { Session, type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import { buildForkSeed, SessionLogOffset, type SessionId, type SessionEvent } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as LlmDeepSeek from '@deepseek-ai/dsh-llm-deepseek-api-key'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import SubagentRuntime, { type SubagentRunId, type SubagentStartRequest, type SubagentRun, type SubagentResult, type SubagentRunEndInfo } from '@deepseek-ai/dsh-subagent'
 import type { JsonRpcTransportPeer } from '@deepseek-ai/dsh-sdk-protocol'
 import { HarnessSdkJsonRpcServer } from '../src/index.ts'
+import DeepSeekAuth from '@deepseek-ai/dsh-deepseek-auth'
 
 class FakeTransport implements JsonRpcTransportPeer {
   notifications: { method: string; params?: Record<string, unknown> }[] = []
@@ -45,11 +48,18 @@ function testContext(): Context {
   return ctx
 }
 
+/** Fresh prompt-fixture Context with its own Memory provider; every call site is inside one test. */
+async function memoryContext(): Promise<Context> {
+  const ctx = testContext()
+  await ctx.plugin(MemorySessionDataService)
+  return ctx
+}
+
 /** Prompt-routing fixture; the defaults outside followup/whenIdle do not implement Agent lifecycle behavior. */
-function promptAgentFixture(fields: Pick<Agent, 'id' | 'followup'> & Partial<Pick<Agent, 'whenIdle'>>): Agent {
+async function promptAgentFixture(ctx: Context, fields: Pick<Agent, 'id' | 'followup'> & Partial<Pick<Agent, 'whenIdle'>>): Promise<Agent> {
   return {
     options: {},
-    session: Session.create(fields.id),
+    session: await createUnpublishedSession(ctx, { id: fields.id }),
     model: unsupportedModel(),
     inbox: unsupportedInbox(),
     status: 'idle',
@@ -62,6 +72,14 @@ function promptAgentFixture(fields: Pick<Agent, 'id' | 'followup'> & Partial<Pic
     whenIdle: () => Promise.resolve(),
     ...fields,
   }
+}
+
+/** Complete the handshake on a route that is already registered, so no adapter is mounted. */
+async function initializedServer(ctx: Context): Promise<HarnessSdkJsonRpcServer> {
+  ctx.provide('llm', { listProviders: () => [{ id: 'fake' }], resolveCallConfig: () => Promise.resolve({}) })
+  const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+  await server.initialize({ cwd: process.cwd(), provider: 'fake', model: 'fake' })
+  return server
 }
 
 afterEach(async () => {
@@ -258,12 +276,14 @@ describe('HarnessSdkJsonRpcServer', () => {
         .rejects.toThrow('SDK server is not initialized')
       expect(ctx.agents.list()).toEqual([])
       await server.initialize({ cwd: root, provider: 'mock', model: 'mock' })
-      await expect(server.handleRequest('session/working-directory/get', { sessionId: 'a' })).resolves.toEqual({ cwd: root })
+      // The header carries the canonical spelling of the configured directory.
+      const canonicalRoot = await realpath(root)
+      await expect(server.handleRequest('session/working-directory/get', { sessionId: 'a' })).resolves.toEqual({ cwd: canonicalRoot })
       const selected = await realpath(child)
       await expect(server.handleRequest('session/working-directory/set', { sessionId: 'a', path: 'child' })).resolves.toEqual({ cwd: selected })
-      await expect(server.handleRequest('session/working-directory/get', { sessionId: 'b' })).resolves.toEqual({ cwd: root })
+      await expect(server.handleRequest('session/working-directory/get', { sessionId: 'b' })).resolves.toEqual({ cwd: canonicalRoot })
       const agent = ctx.agents.get(brandString<SessionId>('a'))!
-      expect(agent.session.header.cwd).toBe(root)
+      expect(agent.session.header.cwd).toBe(canonicalRoot)
       await server.prompt({ sessionId: 'a', contentBlocks: [{ type: 'text', text: 'where' }] })
       await agent.whenIdle()
       expect(agent.session.snapshotEvents().some(event => event.type === 'user/message'
@@ -349,13 +369,14 @@ describe('HarnessSdkJsonRpcServer', () => {
   })
 
   it('queues overlapping prompts for one session without blocking other sessions', async () => {
+    const fixtureCtx = await memoryContext()
     const mainFollowup = vi.fn<Agent['followup']>()
-    const mainAgent = promptAgentFixture({
+    const mainAgent = await promptAgentFixture(fixtureCtx, {
       id: brandString<SessionId>('main'),
       followup: mainFollowup,
     })
     const otherFollowup = vi.fn<Agent['followup']>()
-    const otherAgent = promptAgentFixture({
+    const otherAgent = await promptAgentFixture(fixtureCtx, {
       id: brandString<SessionId>('other'),
       followup: otherFollowup,
     })
@@ -386,8 +407,9 @@ describe('HarnessSdkJsonRpcServer', () => {
   })
 
   it.each(['prompt', 'query', 'image-only', 'whitespace'] as const)('admits SDK images before the %s message enters the session', async (entry) => {
+    const fixtureCtx = await memoryContext()
     const followup = vi.fn<Agent['followup']>()
-    const agent = promptAgentFixture({ id: brandString<SessionId>('image'), followup })
+    const agent = await promptAgentFixture(fixtureCtx, { id: brandString<SessionId>('image'), followup })
     const handle = { agent, dispose: vi.fn(() => Promise.resolve()) }
     const ref = {
       attachmentId: 'sha256:image',
@@ -421,8 +443,9 @@ describe('HarnessSdkJsonRpcServer', () => {
   })
 
   it('rejects inline SDK images when the composition has no attachment store', async () => {
+    const fixtureCtx = await memoryContext()
     const followup = vi.fn<Agent['followup']>()
-    const agent = promptAgentFixture({ id: brandString<SessionId>('image'), followup })
+    const agent = await promptAgentFixture(fixtureCtx, { id: brandString<SessionId>('image'), followup })
     const handle = { agent, dispose: vi.fn(() => Promise.resolve()) }
     const ctx = testContext()
     ctx.provide('agents', { create: vi.fn(async () => handle), get: () => agent })
@@ -439,8 +462,9 @@ describe('HarnessSdkJsonRpcServer', () => {
   })
 
   it('rechecks agent liveness after asynchronous image admission', async () => {
+    const fixtureCtx = await memoryContext()
     const followup = vi.fn<Agent['followup']>()
-    const agent = promptAgentFixture({ id: brandString<SessionId>('image-race'), followup })
+    const agent = await promptAgentFixture(fixtureCtx, { id: brandString<SessionId>('image-race'), followup })
     const handle = { agent, dispose: vi.fn(() => Promise.resolve()) }
     const admitted = Promise.withResolvers<Array<{
       attachmentId: string
@@ -473,8 +497,9 @@ describe('HarnessSdkJsonRpcServer', () => {
   })
 
   it('rejects a prompt for a session whose agent was disposed outside the server', async () => {
+    const fixtureCtx = await memoryContext()
     const followup = vi.fn<Agent['followup']>()
-    const agent = promptAgentFixture({
+    const agent = await promptAgentFixture(fixtureCtx, {
       id: brandString<SessionId>('zombie'),
       followup,
       whenIdle: vi.fn(() => Promise.resolve()),
@@ -504,14 +529,89 @@ describe('HarnessSdkJsonRpcServer', () => {
     await server.shutdown()
   })
 
+  it('reports when the registry dropped the agent if no plugin unload accompanied it', async () => {
+    const fixtureCtx = await memoryContext()
+    const agent = await promptAgentFixture(fixtureCtx, { id: brandString<SessionId>('dropped'), followup: vi.fn<Agent['followup']>() })
+    let live = true
+    const ctx = testContext()
+    ctx.provide('agents', {
+      create: vi.fn(async () => ({ agent, dispose: vi.fn(() => Promise.resolve()) })),
+      get: () => live ? agent : undefined,
+    })
+    const server = await initializedServer(ctx)
+    const prompt = () => server.prompt({ sessionId: 'dropped', contentBlocks: [{ type: 'text', text: 'hi' }] })
+    await prompt()
+
+    live = false
+    ctx.emit('agent/disposed', { agent })
+
+    await expect(prompt()).rejects.toThrow(new RegExp(
+      String.raw`^session agent was disposed outside the server: dropped; the agent loop was unloaded at \d{4}-\d{2}-\d{2}T[\d:.]+Z$`,
+    ))
+    await server.shutdown()
+  })
+
+  it('reports an unloaded agent registry as a disposed agent', async () => {
+    const fixtureCtx = await memoryContext()
+    const agent = await promptAgentFixture(fixtureCtx, { id: brandString<SessionId>('unregistered'), followup: vi.fn<Agent['followup']>() })
+    const ctx = testContext()
+    const registry = await ctx.plugin({
+      name: 'test-agent-registry',
+      apply(registryCtx: Context) {
+        registryCtx.provide('agents', {
+          create: vi.fn(async () => ({ agent, dispose: vi.fn(() => Promise.resolve()) })),
+          get: () => agent,
+        })
+      },
+    })
+    const server = await initializedServer(ctx)
+    const prompt = () => server.prompt({ sessionId: 'unregistered', contentBlocks: [{ type: 'text', text: 'hi' }] })
+    await prompt()
+
+    await registry.dispose()
+
+    await expect(prompt()).rejects.toThrow(/^session agent was disposed outside the server: unregistered; the agent loop was unloaded$/)
+    await server.shutdown()
+  })
+
+  it('reports its own shutdown to a wait that outlives the agent', async () => {
+    const fixtureCtx = await memoryContext()
+    const idle = Promise.withResolvers<undefined>()
+    const agent = await promptAgentFixture(fixtureCtx, {
+      id: brandString<SessionId>('closing'),
+      followup: vi.fn<Agent['followup']>(),
+      whenIdle: () => idle.promise,
+    })
+    let live = true
+    const ctx = testContext()
+    ctx.provide('agents', {
+      create: vi.fn(async () => ({ agent, dispose: vi.fn(() => Promise.resolve()) })),
+      get: () => live ? agent : undefined,
+    })
+    const server = await initializedServer(ctx)
+    await server.prompt({ sessionId: 'closing', contentBlocks: [{ type: 'text', text: 'hi' }] })
+    const waiting = server.wait({ sessionId: 'closing' })
+    const outcome = expect(waiting).rejects.toThrow(
+      'session agent was disposed outside the server: closing; the SDK server is shutting down',
+    )
+
+    const shutdown = server.shutdown()
+    live = false
+    idle.resolve(undefined)
+
+    await outcome
+    await shutdown
+  })
+
   it('forwards whole-agent status without attributing a turn outcome', async () => {
     const ctx = new Context()
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     const transport = new FakeTransport()
     const server = new HarnessSdkJsonRpcServer(ctx, transport)
-    const session = ctx.sessions.create(brandString<SessionId>('message-outcome'))
+    const session = await createLiveSession(ctx, { id: brandString<SessionId>('message-outcome') })
     const agent = ({
       id: brandString<SessionId>('message-outcome'),
       session,
@@ -536,18 +636,30 @@ describe('HarnessSdkJsonRpcServer', () => {
       const transport = new FakeTransport()
       const server = new HarnessSdkJsonRpcServer(ctx, transport)
 
-      ctx.sessions.create(brandString<SessionId>('root-session'), {
+      await createLiveSession(ctx, {
+        id: brandString<SessionId>('root-session'),
         meta: { cwd: storageDir },
       })
-      ctx.sessions.create(brandString<SessionId>('child-session'), {
+      await createLiveSession(ctx, {
+        id: brandString<SessionId>('child-session'),
         meta: { cwd: storageDir, parentSession: brandString<SessionId>('main'), origin: 'subagent' },
       })
 
-      ctx.sessions.create(brandString<SessionId>('legacy-fork'), {
+      await createLiveSession(ctx, {
+        id: brandString<SessionId>('legacy-fork'),
         meta: { cwd: storageDir, parentSession: brandString<SessionId>('main') },
       })
-      ctx.sessions.fork(brandString<SessionId>('child-session'), undefined, brandString<SessionId>('ordinary-fork'))
-      ctx.sessions.create(brandString<SessionId>('unparented-subagent'), { meta: { origin: 'subagent' } })
+      const forkSource = ctx.sessions.get(brandString<SessionId>('child-session'))
+      if (forkSource === undefined) throw new Error('child-session is not live')
+      const forkEvents = forkSource.snapshotEvents()
+      const forkCut = forkEvents.at(-1)?.seq
+      await createLiveSession(ctx, {
+        id: brandString<SessionId>('ordinary-fork'),
+        seed: forkCut === undefined ? [] : buildForkSeed(forkEvents, forkCut),
+        inheritedEventCount: SessionLogOffset(forkCut === undefined ? 0 : forkCut + 1),
+        meta: { ...forkSource.header.cwd === undefined ? {} : { cwd: forkSource.header.cwd }, isSeeded: true },
+      })
+      await createLiveSession(ctx, { id: brandString<SessionId>('unparented-subagent'), meta: { origin: 'subagent' } })
 
       expect(transport.notifications.filter(item => item.method === 'subagent.started')).toEqual([{
         method: 'subagent.started',
@@ -1050,6 +1162,7 @@ describe('HarnessSdkJsonRpcServer', () => {
     const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-existing-llm-'))
     const ctx = await makeHarness(storageDir)
     vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    await ctx.plugin(DeepSeekAuth)
     await ctx.plugin(LlmDeepSeek, { models: [{ id: 'preinstalled-model' }] })
     try {
       const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
@@ -1059,8 +1172,81 @@ describe('HarnessSdkJsonRpcServer', () => {
       expect(inspect.hasAdapterFor('missing-provider')).toBe(false)
       await server.initialize({ cwd: storageDir, provider: 'deepseek-official', model: 'preinstalled-model' })
 
-      expect(ctx.get('llm')?.listProviders().filter(provider => provider.id === 'deepseek-official')).toEqual([{ id: 'deepseek-official', name: 'DeepSeek' }])
+      expect(ctx.get('llm')?.listProviders().filter(provider => provider.id === 'deepseek-official')).toEqual([{ id: 'deepseek-official', name: 'DeepSeek API' }])
       await server.shutdown()
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['a composition without DeepSeek authentication', false],
+    ['a composition that mounts DeepSeek authentication', true],
+  ] as const)('mounts the official route for %s and removes at shutdown only what it mounted', async (_composition, mounted) => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-fallback-auth-'))
+    const ctx = await makeHarness(storageDir)
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    // A loopback endpoint keeps the fallback-mounted official route off the network; no request is sent.
+    vi.stubEnv('DEEPSEEK_BASE_URL', 'http://127.0.0.1:9/anthropic')
+    if (mounted) await ctx.plugin(DeepSeekAuth)
+    const officialRoute = (): boolean => ctx.get('llm')?.listProviders().some(provider => provider.id === 'deepseek-official') ?? false
+    // Reported as a boolean: a failed assertion must not print the service and its context.
+    const authentication = (): boolean => ctx.get('deepseekAuth') !== undefined
+    try {
+      const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+      await server.initialize({ cwd: storageDir, provider: 'deepseek-official', model: 'deepseek-v4-flash' })
+      expect([officialRoute(), authentication()]).toEqual([true, true])
+      await server.shutdown()
+      expect([officialRoute(), authentication()]).toEqual([false, mounted])
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['a composition without DeepSeek authentication', false],
+    ['a composition that mounts DeepSeek authentication', true],
+  ] as const)('leaves %s as it was when the fallback route does not mount', async (_composition, mounted) => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-fallback-failed-'))
+    const ctx = await makeHarness(storageDir)
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    // The official route rejects a base URL that is no HTTP(S) root while it mounts.
+    vi.stubEnv('DEEPSEEK_BASE_URL', 'ftp://deepseek.test/anthropic')
+    if (mounted) await ctx.plugin(DeepSeekAuth)
+    const authentication = (): boolean => ctx.get('deepseekAuth') !== undefined
+    try {
+      const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+      await expect(server.initialize({ cwd: storageDir, provider: 'deepseek-official', model: 'deepseek-v4-flash' }))
+        .rejects.toThrow('Messages baseURL must be an HTTP(S) root')
+      expect(authentication()).toBe(mounted)
+      await server.shutdown()
+      expect(authentication()).toBe(mounted)
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(storageDir, { recursive: true, force: true })
+    }
+  })
+
+  it('removes the DeepSeek authentication it mounted when the fallback route fails to dispose', async () => {
+    const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-fallback-dispose-'))
+    const ctx = await makeHarness(storageDir)
+    vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    vi.stubEnv('DEEPSEEK_BASE_URL', 'http://127.0.0.1:9/anthropic')
+    try {
+      const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
+      await server.initialize({ cwd: storageDir, provider: 'deepseek-official', model: 'deepseek-v4-flash' })
+      const [route] = ctx.registry.get(LlmDeepSeek)?.fibers ?? []
+      if (route === undefined) throw new Error('expected the fallback route fiber')
+      const rawDispose = route.dispose
+      const failure = new Error('route teardown failed')
+      vi.spyOn(route, 'dispose').mockImplementation(async () => {
+        await rawDispose()
+        throw failure
+      })
+      await expect(server.shutdown()).rejects.toBe(failure)
+      expect(ctx.get('deepseekAuth') !== undefined).toBe(false)
     } finally {
       await ctx.fiber.dispose()
       await rm(storageDir, { recursive: true, force: true })
@@ -1071,6 +1257,7 @@ describe('HarnessSdkJsonRpcServer', () => {
     const storageDir = await mkdtemp(join(tmpdir(), 'dsh-jsonrpc-new-llm-'))
     const ctx = await makeHarness(storageDir)
     vi.stubEnv('DEEPSEEK_API_KEY', 'test-key')
+    await ctx.plugin(DeepSeekAuth)
     await ctx.plugin(LlmDeepSeek)
     try {
       const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
@@ -1079,7 +1266,7 @@ describe('HarnessSdkJsonRpcServer', () => {
         .rejects.toThrow('no adapter registered for provider "private"')
 
       expect(ctx.get('llm')?.listProviders()).toEqual([
-        { id: 'deepseek-official', name: 'DeepSeek' },
+        { id: 'deepseek-official', name: 'DeepSeek API' },
       ])
       await server.shutdown()
     } finally {
@@ -1354,6 +1541,6 @@ describe('HarnessSdkJsonRpcServer', () => {
     const server = new HarnessSdkJsonRpcServer(ctx, new FakeTransport())
 
     await expect(server.shutdown()).rejects.toBe(listenerFailure)
-    expect(disposed.toSorted()).toEqual(Array.from({ length: subscription }, (_, index) => index + 1))
+    expect(disposed.toSorted((a, b) => a - b)).toEqual(Array.from({ length: subscription }, (_, index) => index + 1))
   })
 })

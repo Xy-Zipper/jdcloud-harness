@@ -1,6 +1,8 @@
 /** The read-only market listing tool over the same service the Discover page uses. */
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
+import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { Context, Service } from '@deepseek-ai/cordis'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { ToolArgsError } from '@deepseek-ai/dsh-tools'
@@ -33,9 +35,11 @@ async function fixture(indexes: readonly string[] = [URL_A]) {
   }
   await ctx.plugin(Manager)
   await ctx.plugin(PluginMarket, { indexes: [...indexes], detailCacheDir: UNUSED_CACHE })
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   const fiber = await ctx.plugin(tool)
   const call = async (args: unknown, signal = new AbortController().signal) => {
     const result = await executeToolFixture(ctx, { name: 'plugin_market', arguments: args, callId: brandString<ToolCallId>('market-call'), signal })
@@ -75,6 +79,14 @@ it('lists configured indexes with English titles', async () => {
   vi.stubGlobal('fetch', vi.fn(() => Promise.reject(new Error('offline'))))
   await expect(ctx.pluginMarket.search(URL_A, { sort: { kind: 'index' }, offset: 0, limit: 1, refresh: true })).rejects.toThrow()
   expect((await call({ action: 'list_indexes' })).json).toEqual({ indexes: [{ url: URL_A, title: 'Localized', error: `Could not fetch ${URL_A}: offline` }] })
+})
+
+it('lists usable Git addresses without exposing invalid Git addresses from the profile', async () => {
+  const git = 'git+ssh://git@github.com/team/plugins.git'
+  const invalid = 'git+https://user:secret@github.com/team/plugins.git'
+  const { call, ctx } = await fixture([git, invalid])
+  expect(ctx.pluginMarket.listIndexes().find(source => source.url === invalid)?.error).toBeDefined()
+  expect((await call({ action: 'list_indexes' })).json).toEqual({ indexes: [{ url: git, title: null }] })
 })
 
 it('pages plugins with the default version\'s install target and registry plugin_manager accepts', async () => {
@@ -185,6 +197,7 @@ it('presents a read and disposes its registration', async () => {
   const { ctx, fiber } = await fixture()
   const definition = ctx.tools.get('plugin_market')!
   expect(definition.presentCall?.({ action: 'list_indexes' })).toMatchObject({ card: 'generic', kind: 'read' })
+  expect(definition.environment).toBe('independent')
   await fiber.dispose()
   expect(ctx.tools.get('plugin_market')).toBeUndefined()
 })
@@ -212,9 +225,11 @@ it('registers the tool only while the pluginMarket service is mounted', async ()
     listVersionExemptions() { return { exemptions: {}, warnings: [] } }
   }
   await ctx.plugin(Manager)
+  await ctx.plugin(PersistedSessionDataService)
+  await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeToolExecutor)
+  await ctx.plugin(NativeToolRegistry)
   await ctx.plugin(tool)
   expect(ctx.tools.get('plugin_market')).toBeUndefined()
   const market = await ctx.plugin(PluginMarket, { indexes: [], detailCacheDir: UNUSED_CACHE })

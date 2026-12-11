@@ -3,7 +3,7 @@
  * changes tab's addresses and kinds, opening a view, the titles of Host lenses, and line annotation sources.
  */
 
-import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots'
+import type { HostObservable } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { ForgeExtensionState, ForgeLensId } from '../types.ts'
 import { changesAddress, parseChangesAddress, type ChangesParams, type ChangesTarget } from './changes-address.ts'
@@ -108,12 +108,12 @@ export class ForgeChangesService {
   /**
    * @param sidebar - the right sidebar's open path.
    * @param extensions - the Host's registered lenses and annotation limit, or null before the Host reports them.
-   * @param kinds - tab kinds of the changes view and the change request panel.
+   * @param kinds - tab kind of the changes view.
    */
   constructor(
     private readonly sidebar: ForgeChangesSidebar,
     readonly extensions: HostObservable<ForgeExtensionState | null>,
-    readonly kinds: { readonly changes: string; readonly panel: string },
+    readonly kinds: { readonly changes: string },
   ) {
     this.lenses = this.lensEntries
     this.annotationSources = this.sourceEntries

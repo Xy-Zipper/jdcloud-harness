@@ -1,6 +1,6 @@
 import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 /** JDCloud bundle rows must activate through the real Cordis Loader. */
 
 import { readFileSync } from 'node:fs'
@@ -15,9 +15,9 @@ import Loader from '@deepseek-ai/cordis-plugin-loader'
 import * as ExternalApi from '@deepseek-ai/dsh-api-external'
 import * as Media from '@deepseek-ai/dsh-creation-studio-media'
 import AgentRegistry, { agentEvents, type Agent } from '../../../core/agent/src/index.ts'
-import { createInboxStub } from '../../../test-support/agent-loop-testkit/src/index.ts'
+import { createInboxStub, createUnpublishedSession, MemorySessionDataService } from '../../../test-support/agent-loop-testkit/src/index.ts'
 import { createAssistantMessage, createUserMessage, ToolCallId } from '../../../llm/llm/src/index.ts'
-import { Session, SessionId } from '../../../core/session/src/index.ts'
+import { SessionId } from '../../../core/session/src/index.ts'
 import SessionProjectionRegistry from '../../../session/session-projection/src/index.ts'
 import SystemPrompt from '../../../core/system-prompt/src/index.ts'
 import ToolRuntime from '../../../core/tools/src/index.ts'
@@ -92,7 +92,7 @@ async function bootComposition(fetcher?: typeof fetch, externalApi = false, medi
     '  config:',
     "    persona: ''",
     "- name: '@deepseek-ai/dsh-tools'",
-    "- name: '@deepseek-ai/dsh-tool-executor-native'",
+    "- name: '@deepseek-ai/dsh-tool-registry-native'",
     "- name: '@deepseek-ai/dsh-agent'",
     "- name: '@deepseek-ai/dsh-api-jdcloud-auth-controller'",
     '  config:',
@@ -117,6 +117,7 @@ async function bootComposition(fetcher?: typeof fetch, externalApi = false, medi
   ctx.provide('attachments', { readImage: () => Promise.reject(new Error('unused')) } as never)
   // The existing UI composition needs only a route registry; the external API test uses a real listener.
   if (!externalApi) ctx.provide('webServer', { register: () => () => {} } as never)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(Loader)
   ctx.loader.builtins.include = Include
   // The external API is loaded through its production dependency names while this test owns only their data.
@@ -140,7 +141,7 @@ async function bootComposition(fetcher?: typeof fetch, externalApi = false, medi
     ['@deepseek-ai/dsh-session-projection', SessionProjectionRegistry],
     ['@deepseek-ai/dsh-system-prompt', SystemPrompt],
     ['@deepseek-ai/dsh-tools', ToolRuntime],
-    ['@deepseek-ai/dsh-tool-executor-native', NativeExecutor],
+    ['@deepseek-ai/dsh-tool-registry-native', NativeRegistry],
     ['@deepseek-ai/dsh-agent', AgentRegistry],
     ['@deepseek-ai/dsh-api-jdcloud-auth-controller', JdcloudAuthController],
     ['@deepseek-ai/dsh-api-external', ExternalApi],
@@ -166,9 +167,9 @@ async function bootComposition(fetcher?: typeof fetch, externalApi = false, medi
 }
 
 /** Build a registered running Agent for the real scoped pre-step waterfall. */
-function runningAgent(context: Context): Agent {
+async function runningAgent(context: Context): Promise<Agent> {
   const id = SessionId('jdcloud-loader-agent')
-  const session = Session.create(id)
+  const session = await createUnpublishedSession(context, { id })
   return {
     id,
     options: {},
@@ -192,7 +193,7 @@ describe('JDCloud login through a real Loader composition', () => {
     const web = parseEntryYaml(readFileSync(join(import.meta.dirname, '../../web-app/cordis.patch.yml'), 'utf8')) as PatchOptions[]
     const jdcloud = parseEntryYaml(readFileSync(join(import.meta.dirname, '../cordis.patch.yml'), 'utf8')) as PatchOptions[]
     const docker = parseEntryYaml(readFileSync(join(import.meta.dirname, '../../../../docker.no-browser-auth.patch.yml'), 'utf8')) as PatchOptions[]
-    const rows = applyEntryPatches([], [...web, ...jdcloud, ...docker], () => {})
+    const rows = applyEntryPatches([], [...web, ...jdcloud, ...docker], () => {}).data
     expect(rows.find(row => row.id === 'ui-settings-models')).toMatchObject({
       name: '@deepseek-ai/dsh-client-ui-settings-models',
       config: { welcomeNotice: false, credentialOnboarding: false },
@@ -202,11 +203,11 @@ describe('JDCloud login through a real Loader composition', () => {
       .toBe('@deepseek-ai/dsh-client-connection/browser-session')
     expect(rows.find(row => row.id === 'ui-settings-account')).toMatchObject({ disabled: true })
     expect(rows.find(row => row.id === 'ui-account-notifications')).toMatchObject({ disabled: true })
-    expect(rows.find(row => row.id === 'directory-picker')).toMatchObject({ disabled: true })
-    expect(rows.find(row => row.id === 'directory-picker-browse')?.name)
-      .toBe('@deepseek-ai/dsh-host-directory-picker-browse')
-    expect(rows.find(row => row.id === 'ui-directory-picker-browse')?.name)
-      .toBe('@deepseek-ai/dsh-client-ui-directory-picker-browse')
+    expect(rows.find(row => row.id === 'directory-picker')).toMatchObject({
+      name: '@deepseek-ai/dsh-host-directory-picker-auto',
+      config: { backend: 'browse' },
+    })
+    expect(rows.some(row => row.name === '@deepseek-ai/dsh-client-ui-directory-picker-browse')).toBe(true)
     expect(rows.find(row => row.id === 'external-api')?.name)
       .toBe('@deepseek-ai/dsh-api-external')
     expect(rows.find(row => row.id === 'creation-studio-media')?.name)
@@ -285,7 +286,7 @@ describe('JDCloud login through a real Loader composition', () => {
     })
     const context = await bootComposition(fetcher, true, true)
     expect('default' in Media).toBe(false)
-    expect(context.tools.schemas().map(schema => schema.name)).toEqual(expect.arrayContaining([
+    expect(context.tools.getAll().map(schema => schema.name)).toEqual(expect.arrayContaining([
       'creation_studio_image_generate', 'creation_studio_image_task', 'creation_studio_video_task',
     ]))
     const address = `http://127.0.0.1:${context.webServer.port}/api/external/v1/creation-studio/media/config`
@@ -318,7 +319,7 @@ describe('JDCloud login through a real Loader composition', () => {
     })
     expect(usage.status).toBe(200)
     expect(await usage.json()).toMatchObject({ code: 200, data: { mode: 'metered', rows: [] } })
-    const agent = runningAgent(context)
+    const agent = await runningAgent(context)
     const direct = createUserMessage({
       source: { kind: 'user' },
       content: [{ type: 'text', text: `/creation-studio-creative-plans\n${JSON.stringify({
@@ -353,7 +354,7 @@ describe('JDCloud login through a real Loader composition', () => {
     const entry = [...context.loader.entries()].find(row => row.options.name === '@deepseek-ai/dsh-creation-studio-media')
     expect(entry?.fiber).toBeDefined()
     await entry!.fiber!.dispose()
-    expect(context.tools.schemas().some(schema => schema.name.startsWith('creation_studio_'))).toBe(false)
+    expect(context.tools.getAll().some(schema => schema.name.startsWith('creation_studio_'))).toBe(false)
     expect((await localFetch(address, { method: 'POST', headers })).status).toBe(404)
   })
 
@@ -365,7 +366,7 @@ describe('JDCloud login through a real Loader composition', () => {
     expect(context.get('sessionProjections')).toBeInstanceOf(SessionProjectionRegistry)
     expect(context.get('systemPrompt')).toBeInstanceOf(SystemPrompt)
     expect(context.get('tools')).toBeInstanceOf(ToolRuntime)
-    expect(context.tools.schemas().map(schema => schema.name)).toEqual([
+    expect(context.tools.getAll().map(schema => schema.name)).toEqual([
       'jdcloud_lowcode_find_department',
       'jdcloud_lowcode_find_role',
       'jdcloud_lowcode_find_user',
@@ -541,7 +542,7 @@ describe('JDCloud login through a real Loader composition', () => {
     }, signal)
     requestPaths.splice(0)
 
-    const agent = runningAgent(context)
+    const agent = await runningAgent(context)
     context.agents.register(agent)
     agent.session.append('turn/start', { turn: 1 })
     const admission = vi.fn(() => Promise.resolve())

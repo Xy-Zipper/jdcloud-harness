@@ -25,17 +25,17 @@ it('offers image actions on file targets, copies absolute paths, and keeps save 
   const writeText = vi.fn(async () => {})
   vi.stubGlobal('navigator', { clipboard: { writeText } })
   vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ apps: ['finder'] }))))
-  const remote = { session: {
-    canOpenWorkspacePath: async () => ({ ok: true as const, value: true }),
-    workspacePathApplications: async () => ({ ok: true as const, value: [] }),
-    openWorkspacePath: async () => ({ ok: true as const, value: undefined }),
+  const remote = { desktopFiles: {
+    canOpen: async () => ({ ok: true as const, value: true }),
+    applications: async () => ({ ok: true as const, value: [] }),
+    open: async () => ({ ok: true as const, value: undefined }),
   }, workspaceFiles: {
     stat: async () => ({ ok: true as const, value: { absolutePath: '/workspace/original.svg' } }),
     readBytes: async () => ({ ok: true as const, value: { data: [...new TextEncoder().encode('<svg/>')] } }),
   } }
   ctx.provide('remote', remote as never)
   ctx.provide('contextMenus', { register: registry.register.bind(registry), notify } as never)
-  ctx.provide('sessions', { list: createSnapshotStore({ byId: { [id]: { cwd: '/workspace' } } }) } as never)
+  ctx.provide('sessions', { list: createSnapshotStore({ byId: { [id]: { cwd: '/workspace' } }, projectionsBySession: {} }) } as never)
   ctx.provide('fileActions', { save, copyImage: copy, canSaveAs: true } as never)
   const paths = new OpenInAppPathController(remote)
   const directories = new OpenInAppController()

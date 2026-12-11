@@ -1,8 +1,8 @@
 /** New-conversation cards for Host-confirmed writable JDCloud menus. */
 
 import type { JdcloudWritableMenu } from '@deepseek-ai/dsh-api-jdcloud-auth-controller/types'
-import { IconBranchOutlineRegular, IconDataOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { IconBranchOutlineRegular, IconDataOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { useEffect, useRef, useState } from 'react'
 import type { WritableMenuPickerInjected } from './types.ts'
 import { NS } from './locales.ts'
@@ -43,7 +43,7 @@ export function LowcodeActionPicker({
   const menuState = useWritableMenus(state => state)
   const selected = input.occurrences.some(occurrence => occurrence.source === 'jdcloud-lowcode-function')
   const [pendingSessionId, setPendingSessionId] = useState<typeof sessionId>()
-  const selectionLock = useRef<typeof sessionId>()
+  const selectionLock = useRef<typeof sessionId | undefined>(undefined)
 
   // The optimistic state closes the panel in the click frame; the inserted chip owns the lasting selection.
   useEffect(() => {

@@ -1,10 +1,10 @@
 import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context, type Fiber } from '@deepseek-ai/cordis'
 import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
-import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createInboxStub, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import {
   AttachmentId,
   type FileAttachmentRef,
@@ -19,7 +19,7 @@ import {
   ToolCallId,
   type UserMessage,
 } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
@@ -101,9 +101,9 @@ function currentUser(
 }
 
 /** Build the minimum live Agent needed by the real registries and tool runtime. */
-function createRunningAgent(ctx: Context): Agent {
+async function createRunningAgent(ctx: Context): Promise<Agent> {
   const id = SessionId('jdcloud-lowcode-test')
-  const session = Session.create(id)
+  const session = await createUnpublishedSession(ctx, { id })
   const agent: Agent = {
     id,
     options: {},
@@ -131,10 +131,11 @@ async function mountLowcode(options: {
 } = {}): Promise<MountedLowcode> {
   const ctx = new Context()
   activeContexts.push(ctx)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeExecutor)
+  await ctx.plugin(NativeRegistry)
   await ctx.plugin(AgentRegistry)
 
   const readImage = vi.fn(async (ref: ImageAttachmentRef) => ({
@@ -193,7 +194,7 @@ async function mountLowcode(options: {
   const currentScopeKey = vi.fn((): Promise<string> => Promise.resolve('scope-1'))
   ctx.provide('jdcloudAuthController', { requestAuthenticated, status, currentScopeKey } as never)
   const fiber = await ctx.plugin(LowcodePlugin, { maxPageSize: 50, maxOutputBytes: 8_192 })
-  const agent = createRunningAgent(ctx)
+  const agent = await createRunningAgent(ctx)
   ctx.agents.register(agent)
   agent.session.append('turn/start', { turn: 1 })
   let calls = 0
@@ -637,7 +638,7 @@ describe('prompt refresh and plugin lifecycle', () => {
 
   it('disposes its tools, prompt section, and browser-prompt listener with the plugin fiber', async () => {
     const mounted = await mountLowcode()
-    expect(mounted.ctx.tools.schemas().map(schema => schema.name)).toEqual([
+    expect(mounted.ctx.tools.getAll().map(schema => schema.name)).toEqual([
       'jdcloud_lowcode_find_department',
       'jdcloud_lowcode_find_role',
       'jdcloud_lowcode_find_user',
@@ -687,7 +688,7 @@ describe('prompt refresh and plugin lifecycle', () => {
     await mounted.browserPrompt()
 
     await mounted.fiber.dispose()
-    expect(mounted.ctx.tools.schemas()).toEqual([])
+    expect(mounted.ctx.tools.getAll()).toEqual([])
     expect((await mounted.ctx.systemPrompt.assemble()).sections.map(section => section.name))
       .not.toContain('tool:jdcloud-lowcode')
     const callsBefore = mounted.requestAuthenticated.mock.calls.length

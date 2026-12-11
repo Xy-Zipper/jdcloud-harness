@@ -21,11 +21,11 @@
   en: 2fdfe02f2ed4a258
   zh: d748228ece579c4a
 /deepseek-ai-dsh-app-boot/use-this-package/starting-the-app:
-  en: 65bf2834b81f87da
-  zh: c864ac60a3005b99
+  en: 35df252a14dccd5a
+  zh: a64b68fb80853dd4
 /deepseek-ai-dsh-app-boot/use-this-package/profiles:
-  en: 781fe487a973ee6f
-  zh: e95188274f75f9ad
+  en: ba1c456bf22d8fc0
+  zh: 018bd12bd56912e4
 /deepseek-ai-dsh-app-boot/use-this-package/previewing-the-effective-configuration:
   en: 646a0ccdd7881ad1
   zh: e3696acb1573dd7b
@@ -36,14 +36,14 @@
   en: 91d80c444ac0cfe5
   zh: e7db496043528ffb
 /deepseek-ai-dsh-app-boot/use-this-package/startup-and-reload-failures:
-  en: dc13dfa1f79292e4
-  zh: d51682ced7a18ac2
+  en: 53a9bfee48468abe
+  zh: 34d36ae0e46d8e49
 /deepseek-ai-dsh-app-boot/understand-the-implementation:
   en: f4a2695cb4c8a570
   zh: 89837235d2f376cf
 /deepseek-ai-dsh-app-boot/understand-the-implementation/design-notes:
-  en: 6eba01e24a2a68ab
-  zh: 64af424489087ec7
+  en: 8c05d8f6db35fd92
+  zh: 2065925d8da763a0
 /deepseek-ai-dsh-app-boot/understand-the-implementation/helper-behavior:
   en: 6fa850d1bb000d0e
   zh: aa83a40a9d3db295
@@ -60,8 +60,8 @@
   en: 5a1d9344c8fdc790
   zh: 0b32579f658b2ca1
 /deepseek-ai-dsh-app-boot/known-limitations-and-deferred-work:
-  en: 1400c4f22a79b59a
-  zh: 269f6c91584aec3e
+  en: d1abaadd169b14ae
+  zh: dfc7ed3818a88e55
 /deepseek-ai-dsh-app-boot/known-limitations-and-deferred-work/dev-note:
   en: d2f0d68fe29fb750
   zh: 323d21ee73a9e3f6

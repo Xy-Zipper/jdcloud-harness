@@ -227,7 +227,9 @@ describe.each([
   })
 
   it.each(['timeout', 'abort'] as const)('preserves state after cooperative %s during a tool wait', async (action) => {
-    const { run } = await setup()
+    const { ctx, run } = await setup()
+    const lost = vi.fn()
+    ctx.on('ptc-runtime/state-lost', ({ owner: stateOwner }) => { lost(stateOwner) })
     const controller = new AbortController()
     const entered = Promise.withResolvers<undefined>()
     await run('var kept = { count: 1 }; var alias = kept; var effects = [];')
@@ -241,6 +243,7 @@ describe.each([
     expect(result.output.filter(block => block.type === 'text').map(block => block.text)).toEqual(['before stop\n'])
     expect(result.error?.kind).toBe(action)
     expect(result.error?.message).toContain('retained variables were preserved')
+    expect(lost).not.toHaveBeenCalled()
     expect((await run('({ count: kept.count, same: kept === alias, effects })')).value)
       .toEqual({ count: 2, same: true, effects: [] })
   })
@@ -251,7 +254,9 @@ describe.each([
     ['abort', 'synchronous loop', ''],
     ['abort', 'loop after await', 'await Promise.resolve();'],
   ] as const)('terminates after unacknowledged %s in a %s and recreates empty state', async (action, _name, prefix) => {
-    const { run, cwd } = await setup({ stopGraceMs: 50 })
+    const { ctx, owner, run, cwd } = await setup({ stopGraceMs: 50 })
+    const lost = vi.fn()
+    ctx.on('ptc-runtime/state-lost', ({ owner: stateOwner }) => { lost(stateOwner) })
     await run('var kept = 42; var fs = await import("node:fs");')
     const controller = new AbortController()
     const pending = run(`${prefix} inspect("before stop"); fs.writeFileSync("entered-loop", "ready"); while (true) {}`, {
@@ -264,6 +269,7 @@ describe.each([
       expect(result.output.filter(block => block.type === 'text').map(block => block.text)).toEqual(['before stop\n'])
       expect(result.error?.kind).toBe(action)
       expect(result.error?.message).toContain('retained variables were cleared')
+      expect(lost).toHaveBeenCalledExactlyOnceWith(owner)
       expect((await run('typeof kept')).value).toBe('undefined')
     } finally { controller.abort(); await pending }
   })
@@ -354,25 +360,25 @@ describe.each([
     expect((await run('42', { timeoutMs: null })).value).toBe(42)
   })
 
-  it.each(['throw new Error("long diagnostic ".repeat(1000))', '"large completion".repeat(1000)'])('clears retained state after a final output overflow: %s', async (program) => {
+  it.each([['throw new Error("long diagnostic ".repeat(1000))', 'exception'], ['"large completion".repeat(1000)', 'output-limit']])('retains state after oversized terminal output: %s', async (program, kind) => {
     const { run } = await setup({ maxOutputBytes: 100 })
     await run('let retained = true;')
     const result = await run(program)
-    expect(result.error?.kind).toBe('output-limit')
-    expect(result.error?.message).toContain('retained variables were cleared')
+    expect(result.error?.kind).toBe(kind)
     const outputBytes = Buffer.byteLength(JSON.stringify(result.output.filter(block => block.type === 'text').map(block => block.text))) + Buffer.byteLength(JSON.stringify(result.error?.message))
     expect(outputBytes).toBeLessThanOrEqual(100)
-    expect((await run('typeof retained')).value).toBe('undefined')
+    expect((await run('typeof retained')).value).toBe('boolean')
   })
 
-  it('bounds type-stripping diagnostics and clears the owner after a parse-output overflow', async () => {
+  it('bounds type-stripping diagnostics without clearing retained variables', async () => {
     const { run } = await setup({ maxOutputBytes: 32 })
     await run('let retained = true;')
     const result = await run('const =')
-    expect(result.error?.kind).toBe('output-limit')
+    expect(result.error?.kind).toBe('exception')
+    expect(result.outputTruncated).toBe(true)
     const outputBytes = Buffer.byteLength(JSON.stringify(result.output.filter(block => block.type === 'text').map(block => block.text))) + Buffer.byteLength(JSON.stringify(result.error?.message))
     expect(outputBytes).toBeLessThanOrEqual(32)
-    expect((await run('typeof retained')).value).toBe('undefined')
+    expect((await run('typeof retained')).value).toBe('boolean')
   })
 
   it('accepts an embedded carrier for a packaged host', async () => {
@@ -389,10 +395,10 @@ describe.each([
     }
   })
 
-  it('bounds output and clears state after an overflow', async () => {
+  it('bounds output and retains state after truncation', async () => {
     const { run } = await setup({ maxOutputBytes: 100 })
-    expect((await run('let retained = true; inspect("x".repeat(1000))')).error?.kind).toBe('output-limit')
-    expect((await run('typeof retained')).value).toBe('undefined')
+    expect(await run('let retained = true; inspect("x".repeat(1000))')).toMatchObject({ outputTruncated: true })
+    expect((await run('typeof retained')).value).toBe('boolean')
   })
 })
 

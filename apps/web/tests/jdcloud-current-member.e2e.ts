@@ -7,7 +7,6 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import { brandString as sessionId } from '@deepseek-ai/dsh-brand'
 import { type SessionEvent, type SessionId } from '@deepseek-ai/dsh-session'
 import {
   assertFixtureInventory,
@@ -150,23 +149,26 @@ describe.skipIf(MODE === 'record')('web e2e: JDCloud current account reaches the
       compareReplaySession: true,
     })
     scaffold.ctx.on('session/event', (_session, event: SessionEvent) => { sessionEvents.push(event) })
-    await scaffold.ctx.jdcloudAuthController.login({
-      baseUrl: jdcloud.baseUrl,
-      username: '18100000000',
-      password: 'secret',
-    }, AbortSignal.timeout(5_000))
-    const created = await scaffold.ctx.sessionController.create({
-      sessionId: sessionId<SessionId>('jdcloud-current-member'),
-      cwd: scaffold.workspaceCwd,
+    const url = new URL(scaffold.authenticatedUrl)
+    const browserSession = scaffold.ctx.browserSession
+    if (browserSession === undefined) throw new Error('JDCloud replay requires browser identity')
+    const { token } = browserSession.issueBearer({ headers: { host: url.host } })
+    await browserSession.run({ headers: { host: url.host, authorization: `Bearer ${token}` } }, async () => {
+      await scaffold.ctx.jdcloudAuthController.login({
+        baseUrl: jdcloud.baseUrl,
+        username: '18100000000',
+        password: 'secret',
+      }, AbortSignal.timeout(5_000))
+      const created = await scaffold.ctx.sessionController.create({})
+      const settled = scaffold.whenTurnSettled()
+      await scaffold.ctx.sessionController.prompt({
+        requestId: 'jdcloud-current-member-request' as never,
+        sessionId: created.sessionId,
+        mode: 'queue',
+        content: [{ type: 'text', text: PROMPT }],
+      }, AbortSignal.timeout(10_000))
+      settledSessionId = await settled
     })
-    const settled = scaffold.whenTurnSettled()
-    await scaffold.ctx.sessionController.prompt({
-      requestId: 'jdcloud-current-member-request' as never,
-      sessionId: created.sessionId,
-      mode: 'queue',
-      content: [{ type: 'text', text: PROMPT }],
-    }, AbortSignal.timeout(10_000))
-    settledSessionId = await settled
   }, 120_000)
 
   afterAll(async () => {

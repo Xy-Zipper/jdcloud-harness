@@ -9,7 +9,7 @@ English | [中文](2026-11-16-jdcloud-master-message-integration.zh.md)
 
 ## Summary
 
-Integrates JDCloud low-code message attribution with the master branch's complete message unions.
+Records the JDCloud low-code message source alongside the SDK time zone and system section admissions in the V4 message types.
 
 ## Table of Contents
 
@@ -27,32 +27,32 @@ id: 2026-11-16-jdcloud-master-message-integration
 baseline: false
 changes:
   - root: "event:agent/inbox/spliced"
-    previous: "2026-11-05-timeline-priority-notice"
-    after: "12cf9bbb6b1f8f547b6d80c7394aef0d95bdc0eeec0f5e17e16e500e1c8747da"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "c4f224ac988bb5cd03499b420cfe5fcf9de86ec380d9aeaa5c0444798205970a"
     decision: same-version
   - root: "event:developer/message"
-    previous: "2026-11-05-timeline-priority-notice"
-    after: "c253de0c277e0e48f18a0214c0e38cd7ba2dcc7711524674d871f9b107c9fd5c"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "53a944d943a3a9fe41babc5123f59dfc3d87bba376ab66baf06bd0dabbc0c236"
     decision: same-version
   - root: "event:session/title-llm-request"
-    previous: "2026-11-05-timeline-priority-notice"
-    after: "15f6e5fdb0bb5845a669c5a7117ec542a068a3e4aa811692ebd792fbe32f317b"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "287ede7ace7a4f30cac703f0f5919bafdc0a0e8ec0fa4a236d7fd862701f9a61"
     decision: same-version
   - root: "event:user/message"
-    previous: "2026-11-05-timeline-priority-notice"
-    after: "f262c747f1254e5f506ecb7b63cc88fd51f47f5071f63d3480bf6eacfa31d249"
+    previous: "2026-11-24-session-auto-resume-source"
+    after: "94f80df075bbe9714903c656ec7985a06a8dd1284ee180a64ae7e70e4d33bd1d"
     decision: same-version
 ```
 
 <a id="compatibility"></a>
 ## Compatibility
 
-The merged declaration retains the jdcloud-lowcode kind, plugin string, and existing ContextFormed alternatives. User and developer message contents, inbox entries, and title-model request messages keep their recorded meaning. New readers retain all historical JDCloud forms; older readers that already understand this attribution continue to interpret its existing fields, and generic source consumers preserve unknown attribution rather than executing it as a user command. The Session encoding and writer version remain V4; this record acknowledges the combined declarations without replacing any committed historical generation.
+JDCloud messages retain the jdcloud-lowcode source kind, the plugin field, and the existing ContextFormed forms for snapshots and notices. The current V4 reader admits producer-owned source kinds and preserves their fields even when the producer is absent. The attribution remains distinct from a human user source. SDK user time zones remain optional. The Session format stays at V4 and existing logs need no rewrite.
 
 <a id="verification"></a>
 ## Verification
 
-pnpm run build: all 10 gates passed. The targeted business regression run passed the JDCloud authentication, low-code, and bundle tests; the external API and media recheck passed 101 tests. The browser regression passed all four cases, covering tenant controls, low-code selection, administrator-only model selection, and the direct Settings button.
+Focused Vitest coverage passed 157 cases across the V4 attribution and source readers, JDCloud low-code behavior, and SDK time zones. Build artifacts and the aggregate type check passed. The six JDCloud browser cases passed.
 
 <a id="dev-note"></a>
 ## Dev Note

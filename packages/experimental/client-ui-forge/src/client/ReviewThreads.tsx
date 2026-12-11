@@ -8,15 +8,17 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import clsx from 'clsx'
 import {
-  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, IconRightUpOutlineRegular, MarkdownText,
+  Button, IconCheckOutlineRegular, IconChevronDownOutlineRegular, IconEllipsisOutlineRegular, MarkdownText,
   Menu, Tag, Tooltip, type MarkdownLabels,
-} from '@deepseek-ai/dsh-client-ui-primitives'
-import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { PropsLocale } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { ForgeReviewComment, ForgeReviewThread, ForgeReviewWrite, ForgeThreadId } from '@deepseek-ai/dsh-experimental-forge/types'
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol'
 import { formatAgo } from './format.ts'
+import { ForgeGlyph } from './glyphs.tsx'
 import { anchorRange, hunkExcerpt, type ThreadPlace } from './review-threads.ts'
 import { SplitAction } from './ReviewComposer.tsx'
+import { INPUT_QUOTE_COPY, settleQuote, type QuoteCopy } from './review.ts'
 import type { NS } from './locales.ts'
 import css from './ReviewThreads.module.css'
 import composerCss from './ReviewComposer.module.css'
@@ -43,10 +45,14 @@ export interface ThreadWrites {
 export interface ThreadActions {
   /** Login of the change request's author, or null when the host hides it. */
   readonly author: string | null
-  /** Quote the whole thread in the main input without sending it; false when the input refused it. */
-  readonly addToInput: (thread: ForgeReviewThread, range: string | null) => boolean
+  /** Quote the whole thread without sending it; resolves to false when the quote was refused. */
+  readonly addToInput: (thread: ForgeReviewThread, range: string | null) => boolean | Promise<boolean>
+  /** Copy of the quote button; the input's copy by default. */
+  readonly quoteCopy?: QuoteCopy | undefined
   /** Open a URL outside the app. */
   readonly openLink: (url: string) => void
+  /** Forge family of the change request's provider, whose mark the opening action carries; null without a provider. */
+  readonly forge: string | null
   /** Read a file of the change request's repository at a commit. */
   readonly readText: (commit: string, path: string) => Promise<RemoteResult<string>>
   /** Report that the input refused a thread. */
@@ -69,6 +75,12 @@ export interface LineThread {
   readonly place: Extract<ThreadPlace, { readonly kind: 'line' }>
 }
 
+/** A host thread shown in its file's outdated section. */
+export interface OutdatedThread {
+  readonly thread: ForgeReviewThread
+  readonly place: Extract<ThreadPlace, { readonly kind: 'outdated' }>
+}
+
 /** Host threads of one file and the actions their cards share. */
 export interface FileThreads {
   /** Threads on lines, which follow the row of their last line. */
@@ -76,16 +88,25 @@ export interface FileThreads {
   /** Threads on the whole file, shown above its lines. */
   readonly file: readonly ForgeReviewThread[]
   /** Threads no longer on the head's lines, shown after them. */
-  readonly outdated: readonly ForgeReviewThread[]
+  readonly outdated: readonly OutdatedThread[]
   /** Unresolved threads of the file in every place, including threads the chosen commits do not show. */
   readonly unresolved: number
   /** Reads, actions, and identities shared by the cards. */
   readonly actions: ThreadActions
 }
 
-/** The commit a thread was written on, abbreviated, or null for a file thread. */
+/** The commit a thread was written on, abbreviated, or null when the code host recorded none. */
 function writtenOn(thread: ForgeReviewThread): string | null {
   return thread.original === null ? null : thread.original.commit.slice(0, 7)
+}
+
+/**
+ * Render the tag of an outdated thread: lost when no view can show the lines it was written on, else outdated.
+ * @param props - whether the thread is lost, and copy.
+ * @returns the tag.
+ */
+export function OutdatedTag({ lost, t }: PropsLocale<typeof NS> & { readonly lost: boolean }): ReactNode {
+  return <Tag tone={lost ? 'neutral' : 'warning'}>{t(lost ? 'thread.lostTag' : 'thread.outdatedTag')}</Tag>
 }
 
 /**
@@ -167,8 +188,68 @@ function TextForm({ label, initial, busy, error, cancel, children }: {
   </div>
 }
 
+/**
+ * Render the button that ends a card's header row and the menu of the card's less frequent actions.
+ * @param props - the menu's accessible name, its items, the handler of a chosen item, and availability.
+ * @returns the button and, while open, its menu.
+ */
+export function CardMenu({ label, items, select, disabled = false }: {
+  readonly label: string
+  readonly items: readonly { readonly id: string; readonly label: string }[]
+  readonly select: (id: string) => void
+  readonly disabled?: boolean
+}): ReactNode {
+  const [open, setOpen] = useState(false)
+  const close = useCallback((): void => { setOpen(false) }, [])
+  const choose = useCallback((id: string): void => {
+    setOpen(false)
+    select(id)
+  }, [select])
+  return <Menu open={open && !disabled} portal dense align="end" autoFocus onClose={close} items={items}
+    onSelect={choose}
+    anchor={<span className={css.menuAnchor}><Tooltip label={label} side="bottom" delayMs={500}>
+      <button type="button" className={css.icon} disabled={disabled} aria-label={label} aria-haspopup="menu" aria-expanded={open && !disabled}
+        onClick={() => { setOpen(value => !value) }}><IconEllipsisOutlineRegular size={14} /></button>
+    </Tooltip></span>} />
+}
+
+/**
+ * Ask before a deletion under the content it deletes, which stays readable above the question.
+ * @param props - the question, the deleting answer's label, whether both answers wait, the failure, the answers, and copy.
+ * @returns the question with Cancel and the deleting answer.
+ */
+export function DeleteConfirm({ question, confirmLabel, disabled, error, cancel, confirm, t }: PropsLocale<typeof NS> & {
+  readonly question: string
+  readonly confirmLabel: string
+  readonly disabled: boolean
+  readonly error: string | null
+  readonly cancel: () => void
+  readonly confirm: () => void
+}): ReactNode {
+  return <div className={css.confirm} role="group" aria-label={question}>
+    <span className={css.confirmText}>{question}</span>
+    <Button size="sm" disabled={disabled} onClick={cancel}>{t('review.cancel')}</Button>
+    <Button size="sm" variant="primary" disabled={disabled} onClick={confirm}>{confirmLabel}</Button>
+    {error !== null && <div className={clsx(composerCss.error, css.confirmError)} role="alert">{error}</div>}
+  </div>
+}
+
 /** Tells the card which of its forms hold text the reader is writing, so it does not fold them away. */
 type Drafting = (form: string, active: boolean) => void
+
+/** The button that saves the text of a comment being edited, disabled until it differs from the stored one. */
+function SaveEdit({ text, blank, busy, stored, save, t }: PropsLocale<typeof NS> & {
+  readonly text: string
+  readonly blank: boolean
+  readonly busy: boolean
+  readonly stored: string
+  readonly save: (text: string) => void
+}) {
+  const submit = useCallback((): void => { save(text) }, [save, text])
+  return <Button size="sm" variant="primary" disabled={busy || blank || text === stored} onClick={submit}>
+    {t(busy ? 'thread.saving' : 'thread.save')}
+  </Button>
+}
 
 function Comment({ comment, last, actions, labels, now, drafting, t }: {
   readonly comment: ForgeReviewComment
@@ -185,56 +266,96 @@ function Comment({ comment, last, actions, labels, now, drafting, t }: {
     drafting(comment.id, mode === 'edit')
     return () => { drafting(comment.id, false) }
   }, [drafting, comment.id, mode])
-  const [menu, setMenu] = useState(false)
   const writing = useWriting(t)
   const writes = actions.writes
   const login = comment.author?.login ?? null
   const editable = writes !== null && comment.viewerCanEdit
   const deletable = writes !== null && comment.viewerCanDelete
   const menuLabel = t('thread.commentActions', { author: login ?? t('thread.deletedAuthor') })
-  const send = async (write: ThreadWrite): Promise<void> => {
+  const send = useCallback(async (write: ThreadWrite): Promise<void> => {
     if (writes !== null && await writing.run(() => writes.write(write))) setMode('view')
-  }
+  }, [writes, writing])
+  const selectMode = useCallback((id: string): void => { setMode(id === 'edit' ? 'edit' : 'delete') }, [])
+  const cancelDelete = useCallback((): void => { setMode('view') }, [])
+  const confirmDelete = useCallback((): void => { void send({ kind: 'delete-comment', comment: comment.id }) }, [comment.id, send])
+  const saveEdit = useCallback((text: string): void => {
+    void send({ kind: 'edit-comment', comment: comment.id, body: text })
+  }, [comment.id, send])
   return <div className={css.comment} data-forge-thread-comment={comment.id}>
     <Avatar author={comment.author} />
     <div className={css.commentMain}>
       <div className={css.commentHeader}>
         <span className={css.login}>{login ?? t('thread.deletedAuthor')}</span>
-        <span className={css.time} title={comment.createdAt}>{formatAgo(comment.createdAt, now, t) ?? comment.createdAt}</span>
+        <Tooltip label={comment.createdAt} side="bottom" portal delayMs={500}>
+          <span className={css.time}>{formatAgo(comment.createdAt, now, t) ?? comment.createdAt}</span>
+        </Tooltip>
         {login !== null && login === actions.author && <Tag tone="outline">{t('thread.author')}</Tag>}
         {comment.author?.bot === true && <Tag tone="outline">{t('thread.bot')}</Tag>}
         {comment.pending && <Tag tone="warning">{t('review.pending')}</Tag>}
         {(editable || deletable) && mode === 'view' && <>
           <span className={css.spacer} />
-          <Menu open={menu} portal dense align="end" autoFocus onClose={() => { setMenu(false) }}
-            items={[...editable ? [{ id: 'edit', label: t('review.edit') }] : [], ...deletable ? [{ id: 'delete', label: t('review.remove') }] : []]}
-            onSelect={(id) => { setMenu(false); setMode(id === 'edit' ? 'edit' : 'delete') }}
-            anchor={<span className={css.menuAnchor}><Tooltip label={menuLabel} side="bottom">
-              <button type="button" className={css.icon} aria-label={menuLabel} aria-haspopup="menu" aria-expanded={menu}
-                onClick={() => { setMenu(value => !value) }}><IconEllipsisOutlineRegular size={14} /></button>
-            </Tooltip></span>} />
+          <CardMenu label={menuLabel} select={selectMode}
+            items={[...editable ? [{ id: 'edit', label: t('review.edit') }] : [], ...deletable ? [{ id: 'delete', label: t('review.remove') }] : []]} />
         </>}
       </div>
       {mode === 'edit'
         ? <TextForm label={t('thread.editAria')} initial={comment.body} busy={writing.busy} error={writing.error}
           cancel={{ label: t('review.cancel'), run: () => { setMode('view') } }}>
-          {(text, blank) => <Button size="sm" variant="primary" disabled={writing.busy || blank || text === comment.body}
-            onClick={() => { void send({ kind: 'edit-comment', comment: comment.id, body: text }) }}>
-            {t(writing.busy ? 'thread.saving' : 'thread.save')}
-          </Button>}
+          {(text, blank) => <SaveEdit text={text} blank={blank} busy={writing.busy} stored={comment.body} save={saveEdit} t={t} />}
         </TextForm>
         // Raw HTML renders nothing, as GitHub hides comments and unknown tags, and never enters the DOM.
         : <div className={css.body}><MarkdownText text={comment.body} labels={labels} variant="body" omitHtml /></div>}
-      {mode === 'delete' && <div className={css.confirm} role="group" aria-label={t(last ? 'thread.deleteLast' : 'thread.deleteConfirm')}>
-        <span className={css.confirmText}>{t(last ? 'thread.deleteLast' : 'thread.deleteConfirm')}</span>
-        <Button size="sm" disabled={writing.busy} onClick={() => { setMode('view') }}>{t('review.cancel')}</Button>
-        <Button size="sm" variant="primary" disabled={writing.busy} onClick={() => { void send({ kind: 'delete-comment', comment: comment.id }) }}>
-          {t(writing.busy ? 'thread.deleting' : 'review.remove')}
-        </Button>
-        {writing.error !== null && <div className={clsx(composerCss.error, css.confirmError)} role="alert">{writing.error}</div>}
-      </div>}
+      {mode === 'delete' && <DeleteConfirm question={t(last ? 'thread.deleteLast' : 'thread.deleteConfirm')}
+        confirmLabel={t(writing.busy ? 'thread.deleting' : 'review.remove')} disabled={writing.busy} error={writing.error}
+        cancel={cancelDelete} confirm={confirmDelete} t={t} />}
     </div>
   </div>
+}
+
+/** The reply action while a review is pending: it adds the reply to that review. */
+function QueueReply({ busy, blank, queue, t }: {
+  readonly busy: boolean
+  readonly blank: boolean
+  readonly queue: () => void
+  readonly t: Translate
+}) {
+  return (
+    <Button size="sm" variant="primary" disabled={busy || blank} onClick={queue}>
+      {t(busy ? 'review.publishing' : 'review.queue')}
+    </Button>
+  )
+}
+
+/** The reply action without a pending review: it replies at once, and its menu starts a review with the reply. */
+function ReplyNow({ busy, blank, canReview, reply, queue, t }: {
+  readonly busy: boolean
+  readonly blank: boolean
+  readonly canReview: boolean
+  readonly reply: () => void
+  readonly queue: () => void
+  readonly t: Translate
+}) {
+  return (
+    <SplitAction disabled={busy || blank} label={t(busy ? 'review.publishing' : 'thread.reply')}
+      run={reply} menuLabel={t('thread.replyActions')}
+      other={canReview ? t('review.startReview') : undefined} menu={queue} />
+  )
+}
+
+/** The sending actions of a reply: queue it into the pending review, or reply at once with an option to start one. */
+function ReplyActions({ text, blank, busy, reviewStarted, canReview, send, t }: PropsLocale<typeof NS> & {
+  readonly text: string
+  readonly blank: boolean
+  readonly busy: boolean
+  readonly reviewStarted: boolean
+  readonly canReview: boolean
+  readonly send: (text: string, pending: boolean) => Promise<void>
+}) {
+  const queue = useCallback((): void => { void send(text, true) }, [send, text])
+  const reply = useCallback((): void => { void send(text, false) }, [send, text])
+  return reviewStarted
+    ? <QueueReply busy={busy} blank={blank} queue={queue} t={t} />
+    : <ReplyNow busy={busy} blank={blank} canReview={canReview} reply={reply} queue={queue} t={t} />
 }
 
 /**
@@ -252,21 +373,16 @@ function Reply({ thread, writes, drafting, t }: PropsLocale<typeof NS> & {
     return () => { drafting('reply', false) }
   }, [drafting, open])
   const writing = useWriting(t)
+  const send = useCallback(async (text: string, pending: boolean): Promise<void> => {
+    if (await writing.run(() => writes.write({ kind: 'reply', thread: thread.id, body: text, pending }))) setOpen(false)
+  }, [thread.id, writes, writing])
   if (!open) {
     return <button type="button" className={css.replyPrompt} onClick={() => { setOpen(true) }}>{t('thread.replyPlaceholder')}</button>
   }
-  const send = async (text: string, pending: boolean): Promise<void> => {
-    if (await writing.run(() => writes.write({ kind: 'reply', thread: thread.id, body: text, pending }))) setOpen(false)
-  }
   return <TextForm label={t('thread.replyPlaceholder')} initial="" busy={writing.busy} error={writing.error}
     cancel={{ label: t('review.cancel'), run: () => { setOpen(false) } }}>
-    {(text, blank) => writes.reviewStarted
-      ? <Button size="sm" variant="primary" disabled={writing.busy || blank} onClick={() => { void send(text, true) }}>
-        {t(writing.busy ? 'review.publishing' : 'review.queue')}
-      </Button>
-      : <SplitAction disabled={writing.busy || blank} label={t(writing.busy ? 'review.publishing' : 'thread.reply')}
-        run={() => { void send(text, false) }} menuLabel={t('thread.replyActions')}
-        other={writes.canReview ? t('review.startReview') : undefined} menu={() => { void send(text, true) }} />}
+    {(text, blank) => <ReplyActions text={text} blank={blank} busy={writing.busy} reviewStarted={writes.reviewStarted}
+      canReview={writes.canReview} send={send} t={t} />}
   </TextForm>
 }
 
@@ -276,9 +392,12 @@ function Resolution({ thread, writes, t }: PropsLocale<typeof NS> & {
   readonly writes: ThreadWrites
 }): ReactNode {
   const writing = useWriting(t)
+  const resolve = useCallback((): void => {
+    void writing.run(() => writes.write({ kind: 'resolve', thread: thread.id, resolved: !thread.resolved }))
+  }, [thread.id, thread.resolved, writes, writing])
   return <>
     <Button size="sm" disabled={writing.busy}
-      onClick={() => { void writing.run(() => writes.write({ kind: 'resolve', thread: thread.id, resolved: !thread.resolved })) }}>
+      onClick={resolve}>
       {t(thread.resolved ? 'thread.unresolve' : 'thread.resolve')}
     </Button>
     {writing.error !== null && <div className={clsx(composerCss.error, css.actionError)} role="alert">{writing.error}</div>}
@@ -316,12 +435,21 @@ export function ThreadCard({ thread, place, actions, t }: PropsLocale<typeof NS>
   const unfolded = open || !thread.resolved || focused || drafts.size > 0
   const side = place.kind === 'line' ? place.side : thread.side
   const original = place.kind === 'outdated' && thread.original !== null ? thread.original : null
+  // The file at a commit the code host no longer has cannot be read.
+  const lost = place.kind === 'outdated' && place.lost
   // The composer names an outdated thread by the lines it was written on, as its label does.
   const range = place.kind === 'line' ? anchorRange(place.side, place) : original !== null ? anchorRange(thread.side, original) : null
   const commit = writtenOn(thread)
   const first = thread.comments[0]
   const url = first?.url ?? null
   const writes = actions.writes
+  const quoteThread = useCallback((): void => {
+    settleQuote(actions.addToInput(thread, range), (accepted) => { if (!accepted) actions.inputFailed() })
+  }, [actions, range, thread])
+  const openOnHost = useCallback((): void => {
+    /* v8 ignore next -- the control renders only once the thread has a link */
+    if (url !== null) actions.openLink(url)
+  }, [actions, url])
   if (!unfolded) {
     return <div className={css.folded} data-forge-thread={thread.id} data-side={side}>
       <IconCheckOutlineRegular size={14} />
@@ -329,22 +457,24 @@ export function ThreadCard({ thread, place, actions, t }: PropsLocale<typeof NS>
       <button type="button" className={css.link} aria-expanded={false} onClick={() => { setOpen(true) }}>{t('thread.expand')}</button>
     </div>
   }
-  const label = original !== null ? t('thread.originally', { range: anchorRange(thread.side, original) }) : range ?? t('thread.fileLevel')
+  // A line thread the code host recorded no commit for has no lines to name; its tag alone heads the card.
+  const unplaced = thread.subject === 'file' ? t('thread.fileLevel') : null
+  const label = original !== null ? t('thread.originally', { range: anchorRange(thread.side, original) }) : range ?? unplaced
   return <section className={css.card} data-forge-thread={thread.id} data-side={side}
-    data-resolved={thread.resolved ? '' : undefined} aria-label={label} tabIndex={-1}>
+    data-resolved={thread.resolved ? '' : undefined} aria-label={label ?? t('thread.lostTag')} tabIndex={-1}>
     <div className={css.header}>
-      <span className={css.place}>
+      {label !== null && <span className={css.place}>
         {label}
         {commit !== null && <> · {t('thread.onCommit', { commit })}</>}
-      </span>
-      {place.kind === 'outdated' && <Tag tone="warning">{t('thread.outdatedTag')}</Tag>}
+      </span>}
+      {place.kind === 'outdated' && <OutdatedTag lost={place.lost} t={t} />}
       {thread.resolved && <Tag tone="success">{t('thread.filter.resolved')}</Tag>}
       <span className={css.spacer} />
       {thread.resolved && <button type="button" className={css.link} aria-expanded onClick={() => {
         setOpen(false)
         setFoldedAt(actions.focused?.revision ?? null)
       }}>{t('thread.collapse')}</button>}
-      {original !== null && thread.side === 'R' && <OriginalFile thread={thread} commit={original.commit} actions={actions} t={t} />}
+      {original !== null && thread.side === 'R' && !lost && <OriginalFile thread={thread} commit={original.commit} actions={actions} t={t} />}
     </div>
     {place.kind === 'outdated' && thread.diffHunk !== null && original !== null
       && <Excerpt hunk={thread.diffHunk} side={thread.side} lines={original.endLine - original.startLine + 1} />}
@@ -354,11 +484,11 @@ export function ThreadCard({ thread, place, actions, t }: PropsLocale<typeof NS>
     </div>
     {writes !== null && thread.viewerCanReply && <Reply thread={thread} writes={writes} drafting={drafting} t={t} />}
     <div className={css.actions}>
-      <Button size="sm" onClick={() => { if (!actions.addToInput(thread, range)) actions.inputFailed() }}>
-        {t('review.addToInput')}
+      <Button size="sm" onClick={quoteThread}>
+        {t((actions.quoteCopy ?? INPUT_QUOTE_COPY).add)}
       </Button>
-      {url !== null && <Button size="sm" onClick={() => { actions.openLink(url) }}>
-        <IconRightUpOutlineRegular size={14} />{t('thread.openOnHost')}
+      {url !== null && <Button size="sm" onClick={openOnHost}>
+        <ForgeGlyph forge={actions.forge} />{t('thread.openOnHost')}
       </Button>}
       {writes !== null && thread.viewerCanResolve && <Resolution thread={thread} writes={writes} t={t} />}
     </div>
@@ -421,14 +551,14 @@ function OriginalFile({ thread, commit, actions, t }: PropsLocale<typeof NS> & {
  * @returns the section, or nothing without outdated threads.
  */
 export function OutdatedThreads({ threads, actions, t }: PropsLocale<typeof NS> & {
-  readonly threads: readonly ForgeReviewThread[]
+  readonly threads: readonly OutdatedThread[]
   readonly actions: ThreadActions
 }): ReactNode {
   // The section is folded after the jump with this revision, or -1 before any jump, or null while unfolded.
   const [folded, setFolded] = useState<number | null>(null)
   if (threads.length === 0) return null
   const jump = actions.focused
-  const open = folded === null || (jump !== null && jump.revision !== folded && threads.some(thread => thread.id === jump.id))
+  const open = folded === null || (jump !== null && jump.revision !== folded && threads.some(({ thread }) => thread.id === jump.id))
   return <section className={css.outdated} data-forge-outdated-threads="">
     <div className={css.outdatedHeader}>
       <span>{t('thread.outdatedSection', { count: threads.length })}</span>
@@ -438,6 +568,6 @@ export function OutdatedThreads({ threads, actions, t }: PropsLocale<typeof NS> 
         <IconChevronDownOutlineRegular size={12} className={clsx(!open && css.turned)} />
       </button>
     </div>
-    {open && threads.map(thread => <ThreadCard key={thread.id} thread={thread} place={{ kind: 'outdated' }} actions={actions} t={t} />)}
+    {open && threads.map(({ thread, place }) => <ThreadCard key={thread.id} thread={thread} place={place} actions={actions} t={t} />)}
   </section>
 }

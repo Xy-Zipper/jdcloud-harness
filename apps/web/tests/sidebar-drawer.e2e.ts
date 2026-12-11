@@ -184,7 +184,11 @@ async function assertMaskFade(frame: Locator, from: number, to: number): Promise
   })
 }
 
-/** Sample both width transitions on the same clock to detect detached sidebar controls. */
+/**
+ * Sample both width transitions on the same clock to detect detached sidebar controls.
+ * Returns only after this sample's transitions can no longer dispatch an end event, so
+ * the caller's next posture change starts from a window that no pending event settles.
+ */
 async function assertFoldResize(toggle: Locator, from: number, to: number): Promise<void> {
   await expect.poll(() => toggle.evaluate((button, target) => {
     const frame = button.closest<HTMLElement>('[data-animating]')
@@ -208,7 +212,14 @@ async function assertFoldResize(toggle: Locator, from: number, to: number): Prom
     const start = at(0)
     const middle = at(0.5)
     const end = at(1)
-    for (const transition of transitions) transition.finish()
+    // Cancel instead of finish: a finished transition queues its transitionend for a
+    // later rendering update, and an end event arriving after the caller's next posture
+    // change settles the new window, drops data-animating and cancels the transition the
+    // next assertFoldResize looks for. A cancelled transition dispatches transitioncancel,
+    // which AppFrame does not observe, so this sample leaves no end event pending. Both
+    // values stay at the end state: cancelling drops the transition effect, and the
+    // computed grid lands on the same target the finished transition would show.
+    for (const transition of transitions) transition.cancel()
     frame.style.removeProperty('--ds-transition-duration-slow')
     return { endpoints: [start.width, end.width], start, middle }
   })
@@ -216,6 +227,13 @@ async function assertFoldResize(toggle: Locator, from: number, to: number): Prom
   expect(sample.middle.width).toBeGreaterThan(Math.min(from, to))
   expect(sample.middle.width).toBeLessThan(Math.max(from, to))
   expect(sample.middle.gap).toBeCloseTo(sample.start.gap, 1)
+  // AppFrame removes data-animating either from a transitionend or from its own 600 ms
+  // fallback, which is the only remaining settle path once the transitions are cancelled.
+  // Wait for that settle so the caller's next posture change starts from a clear window.
+  await expect.poll(
+    () => toggle.evaluate(button => button.closest('[data-animating]') === null),
+    { timeout: 5_000 },
+  ).toBe(true)
 }
 
 it('overlays the conversation and closes after navigation without losing its sidebar content', async () => {
@@ -728,6 +746,63 @@ it('keeps drawer shortcuts and hit targets above fullscreen and floating right p
       const point = { x: (Math.max(0, box.x) + Math.min(390, box.x + box.width)) / 2, y: box.y + 40 }
       await expect.poll(() => floating.evaluate((el, at) => el.contains(document.elementFromPoint(at.x, at.y)), point)).toBe(true)
       await assertAboveRightPanel(point)
+    } finally {
+      await browser.close()
+    }
+  } finally {
+    await scaffold.close()
+  }
+})
+
+it('shows a fixed footer-action popover past the sidebar column and the open drawer', async () => {
+  const scaffold = await launchWebScaffold({
+    extraOverlayPath: fileURLToPath(new URL('./pin-browse-picker.overlay.yml', import.meta.url)),
+    extraInstallAnchors: [fileURLToPath(new URL('./fixtures/plugins/fixture-sidebar-footer-popover/package.json', import.meta.url))],
+  })
+  try {
+    await scaffold.ctx.loader.create({ name: '@fixture/sidebar-footer-popover' })
+    const browser = await chromium.launch()
+    try {
+      const page = await browser.newPage({ viewport: { width: 1024, height: 844 }, locale: 'en-US' })
+      const console = watchConsole(page)
+      await page.goto(scaffold.authenticatedUrl)
+      await page.getByRole('button', { name: 'Collapse sidebar', exact: true }).waitFor()
+      const trigger = page.locator('[data-slot="sidebar"]').getByRole('button', { name: 'Footer popover', exact: true })
+      const popover = page.locator('[data-footer-popover]')
+      // A clip leaves the popover's box intact, so only a hit test past the column edge shows whether it paints there.
+      const reach = () => popover.evaluate((panel) => {
+        const edge = panel.closest('[data-slot="sidebar"]')!.parentElement!.getBoundingClientRect().right
+        const box = panel.getBoundingClientRect()
+        const hit = document.elementFromPoint((edge + box.right) / 2, box.top + box.height / 2)
+        return { overhang: box.right - edge, shown: hit !== null && panel.contains(hit) }
+      })
+      await trigger.click()
+      await popover.waitFor()
+      const column = await reach()
+      expect(column.overhang).toBeGreaterThan(0)
+      expect(column.shown).toBe(true)
+      await trigger.click()
+      await popover.waitFor({ state: 'detached' })
+
+      await page.setViewportSize({ width: 390, height: 844 })
+      await page.locator('[data-sidebar-drawer][data-sidebar-collapsed]').waitFor()
+      const drawer = page.getByRole('dialog', { name: 'Navigation', exact: true })
+      await drawer.waitFor({ state: 'hidden' })
+      await page.getByRole('button', { name: 'Open sidebar', exact: true }).click()
+      await drawer.waitFor()
+      // The popover anchors where its trigger stands when it opens, so the slide lands first.
+      await drawer.evaluate((el) => {
+        for (const animation of el.closest('[data-sidebar-drawer]')!.getAnimations({ subtree: true })) {
+          if (animation instanceof CSSTransition) animation.finish()
+        }
+      })
+      await trigger.click()
+      await popover.waitFor()
+      const open = await reach()
+      expect(open.overhang).toBeGreaterThan(0)
+      expect(open.shown).toBe(true)
+      expect(console.pageErrors).toEqual([])
+      expect(console.warnings).toEqual([])
     } finally {
       await browser.close()
     }

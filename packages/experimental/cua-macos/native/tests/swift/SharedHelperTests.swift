@@ -10,7 +10,7 @@ private func hello(overrides: [String: JSONValue] = [:]) throws -> Data {
     var config: [String: JSONValue] = [
         "maxRequestBytes": .number(4096), "maxResponseBytes": .number(8192), "axTimeoutMs": .number(250),
         "textEventIntervalMs": .number(0.5), "maxClickHoldMs": .number(7000), "screenshotTimeoutMs": .number(2000),
-        "timeoutMs": .number(8000), "graceMs": .number(500),
+        "recentActivityWindowMs": .number(1001), "timeoutMs": .number(8000), "graceMs": .number(500),
     ]
     config.merge(overrides) { _, value in value }
     return try JSONEncoder().encode(JSONValue.object([
@@ -20,6 +20,19 @@ private func hello(overrides: [String: JSONValue] = [:]) throws -> Data {
 
 @Test func admitsPerConnectionConfiguration() throws {
     let configuration = try HelperConfiguration(hello: hello(), runtimeKey: runtimeKey)
+    let overrides: JSONValue = .object([
+        "show": .object(["events": .string("all")]),
+        "activate": .object(["maxWaitMs": .number(900)]),
+        "useSystemInput": .object(["quietForMs": .number(175)]),
+    ])
+    let custom = try HelperConfiguration(hello: hello(overrides: ["inputGap": overrides]), runtimeKey: runtimeKey)
+    #expect(custom.inputGap.show == InputGap(quietForMs: 500, maxWaitMs: 2000, events: .all))
+    #expect(custom.inputGap.activate == InputGap(quietForMs: 1000, maxWaitMs: 900, events: .keyboard))
+    #expect(custom.inputGap.useSystemInput == InputGap(quietForMs: 175, maxWaitMs: 1000, events: .all))
+    let option = String(decoding: try JSONEncoder().encode(overrides), as: UTF8.self)
+    let proxy = try HelperConfiguration(arguments: ["--input-gap", option])
+    let proxied = try HelperConfiguration(hello: hello(overrides: ["inputGap": proxy.inputGap.json]), runtimeKey: runtimeKey)
+    #expect(proxied.inputGap.json == custom.inputGap.json)
     #expect(configuration.maxRequestBytes == 4096)
     #expect(configuration.maxResponseBytes == 8192)
     #expect(configuration.axTimeoutSeconds == 0.25)
@@ -27,10 +40,18 @@ private func hello(overrides: [String: JSONValue] = [:]) throws -> Data {
     #expect(configuration.maxClickHoldMs == 7000)
     #expect(configuration.screenshotTimeoutSeconds == 2)
     #expect(configuration.timeoutSeconds == 8)
+    #expect(configuration.recentActivityWindowMs == 1001)
     #expect(configuration.shutdownGraceSeconds == 0.5)
     #expect(throws: NativeFailure.self) {
         try HelperConfiguration(hello: hello(), runtimeKey: String(repeating: "b", count: 64))
     }
+}
+
+@Test func disablesRecentActivityOnlyForExplicitOff() throws {
+    let arguments = ["--recent-activity-window-ms", "off"]
+    let disabled = try hello(overrides: ["recentActivityWindowMs": .string("off")])
+    #expect(try HelperConfiguration(arguments: arguments).recentActivityWindowMs == nil)
+    #expect(try HelperConfiguration(hello: disabled, runtimeKey: runtimeKey).recentActivityWindowMs == nil)
 }
 
 @Test func resolvesClickHoldLimitFromHelperArguments() throws {
@@ -47,6 +68,13 @@ private func hello(overrides: [String: JSONValue] = [:]) throws -> Data {
     ("maxRequestBytes", JSONValue.number(1023)), ("maxResponseBytes", .number(1.5)),
     ("axTimeoutMs", .number(0)), ("textEventIntervalMs", .number(-1)),
     ("screenshotTimeoutMs", .number(0)), ("timeoutMs", .string("8000")), ("graceMs", .number(-1)),
+    ("recentActivityWindowMs", .number(0)), ("recentActivityWindowMs", .bool(false)), ("recentActivityWindowMs", .string("disabled")),
+    ("inputGap", .null), ("inputGap", .object(["other": .object([:])])),
+    ("inputGap", .object(["show": .null])), ("inputGap", .object(["show": .object(["other": .number(1)])])),
+    ("inputGap", .object(["show": .object(["quietForMs": .number(0)])])),
+    ("inputGap", .object(["activate": .object(["maxWaitMs": .number(2147483648)])])),
+    ("inputGap", .object(["useSystemInput": .object(["quietForMs": .number(0.5)])])),
+    ("inputGap", .object(["show": .object(["events": .string("pointer")])])),
     ("maxClickHoldMs", .number(-1)), ("maxClickHoldMs", .number(0.5)),
     ("maxClickHoldMs", .number(2147483648)), ("unexpected", .bool(true)), ("systemPointerHover", .bool(true)),
 ])

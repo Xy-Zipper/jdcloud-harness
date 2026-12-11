@@ -1,8 +1,8 @@
 /** JDCloud token-transfer progress and failure page. */
 
 import { useEffect, useRef, useState } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import { JdcloudBrandMark } from './Brand.tsx'
 import { NS } from './locales.ts'
 import css from './LoginTransferPage.module.css'

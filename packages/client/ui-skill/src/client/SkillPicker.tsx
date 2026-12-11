@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import type { ChangeEvent } from 'react'
 import type {
   SkillEntry,
@@ -8,7 +8,7 @@ import type {
   SkillManagedEntry,
   SkillManagedScope,
 } from '@deepseek-ai/dsh-api-session-controller/types'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import {
@@ -21,7 +21,7 @@ import {
   Modal,
   Tooltip,
   useDismissOnOutsidePointer,
-} from '@deepseek-ai/dsh-client-ui-primitives'
+} from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SkillKey } from './locales.ts'
 import { NS } from './locales.ts'
 import css from './SkillPicker.module.css'
@@ -159,6 +159,30 @@ function installError(outcome: Extract<SkillInstallOutcome, { readonly ok: false
   return t('error.installFailed')
 }
 
+function ManagedSkillRow({ skill, onDelete, t }: {
+  readonly skill: SkillManagedEntry
+  readonly onDelete: (skill: SkillManagedEntry) => void
+  readonly t: SkillPickerProps['t']
+}) {
+  const requestDelete = useCallback(() => { onDelete(skill) }, [onDelete, skill])
+  return (
+    <div className={css.managedSkill}>
+      <span className={css.managedSkillCopy}>
+        <strong>{skill.name}</strong>
+        <span>{skill.description}</span>
+      </span>
+      <Button
+        variant="toolbar"
+        size="sm"
+        className={css.deleteButton}
+        aria-label={t('manager.deleteButton', { name: skill.name })}
+        icon={<IconTrashOutlineRegular size={14} />}
+        onClick={requestDelete}
+      />
+    </div>
+  )
+}
+
 /** Composer skill button, searchable picker, and account-aware skill manager. */
 export function SkillPickerView({
   available,
@@ -237,15 +261,6 @@ export function SkillPickerView({
     ? []
     : managedSkills.filter(skill => skill.scope === installScope)
 
-  if (!available) {
-    if (surface === 'composer') return null
-    return <section className={css.settingsSection}>
-      <h2>{t('settings.title')}</h2>
-      <p>{t('settings.description')}</p>
-      <p className={css.settingsNotice}>{t('settings.sessionRequired')}</p>
-    </section>
-  }
-
   const toggle = (): void => {
     if (inputActions === undefined) return
     if (!open) {
@@ -266,14 +281,15 @@ export function SkillPickerView({
     setOpen(false)
   }
 
-  const openManager = (): void => {
+  const openManager = useCallback((): void => {
     if (installScopes.length === 0) return
     setOpen(false)
     setManagerError(null)
     setManagerOpen(true)
-  }
+  }, [installScopes.length])
 
-  const resetManager = (): void => {
+  const closeManager = useCallback((): void => {
+    setManagerOpen(false)
     selectionRevisionRef.current += 1
     setFolderName(null)
     setImportFiles(null)
@@ -282,12 +298,7 @@ export function SkillPickerView({
     setDeleteTarget(null)
     setDeleteError(null)
     setDeleting(false)
-  }
-
-  const closeManager = (): void => {
-    setManagerOpen(false)
-    resetManager()
-  }
+  }, [])
 
   const selectFolder = (event: ChangeEvent<HTMLInputElement>): void => {
     const browserFiles = Array.from(event.target.files ?? [])
@@ -334,7 +345,7 @@ export function SkillPickerView({
     })
   }
 
-  const save = (): void => {
+  const save = useCallback((): void => {
     if (!canInstall || saving) return
     setSaving(true)
     setManagerError(null)
@@ -359,15 +370,15 @@ export function SkillPickerView({
       setSaving(false)
       setManagerError(t('error.installFailed'))
     })
-  }
+  }, [canInstall, closeManager, importFiles, installScope, installSkill, saving, t])
 
-  const closeDelete = (): void => {
+  const closeDelete = useCallback((): void => {
     if (deleting) return
     setDeleteTarget(null)
     setDeleteError(null)
-  }
+  }, [deleting])
 
-  const confirmDelete = (): void => {
+  const confirmDelete = useCallback((): void => {
     if (deleteTarget === null || deleting) return
     setDeleting(true)
     setDeleteError(null)
@@ -390,6 +401,22 @@ export function SkillPickerView({
       setDeleting(false)
       setDeleteError(t('error.deleteFailed'))
     })
+  }, [deleteSkill, deleteTarget, deleting, t])
+
+  const requestDelete = useCallback((skill: SkillManagedEntry): void => {
+    setDeleteError(null)
+    setDeleteTarget(skill)
+  }, [])
+  const chooseFolder = useCallback(() => { fileInputRef.current?.click() }, [])
+  const changeQuery = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.target.value) }, [])
+
+  if (!available) {
+    if (surface === 'composer') return null
+    return <section className={css.settingsSection}>
+      <h2>{t('settings.title')}</h2>
+      <p>{t('settings.description')}</p>
+      <p className={css.settingsNotice}>{t('settings.sessionRequired')}</p>
+    </section>
   }
 
   const manager = managerOpen ? (
@@ -436,23 +463,7 @@ export function SkillPickerView({
               <p className={css.managedEmpty}>{t('manager.installedEmpty')}</p>
             )}
             {visibleManagedSkills.map(skill => (
-              <div key={`${skill.scope}:${skill.name}`} className={css.managedSkill}>
-                <span className={css.managedSkillCopy}>
-                  <strong>{skill.name}</strong>
-                  <span>{skill.description}</span>
-                </span>
-                <Button
-                  variant="toolbar"
-                  size="sm"
-                  className={css.deleteButton}
-                  aria-label={t('manager.deleteButton', { name: skill.name })}
-                  icon={<IconTrashOutlineRegular size={14} />}
-                  onClick={() => {
-                    setDeleteError(null)
-                    setDeleteTarget(skill)
-                  }}
-                />
-              </div>
+              <ManagedSkillRow key={`${skill.scope}:${skill.name}`} skill={skill} onDelete={requestDelete} t={t} />
             ))}
           </div>
         )}
@@ -474,7 +485,7 @@ export function SkillPickerView({
             variant="outline"
             size="sm"
             disabled={saving}
-            onClick={() => { fileInputRef.current?.click() }}
+            onClick={chooseFolder}
           >
             {t('manager.chooseFolder')}
           </Button>
@@ -561,7 +572,7 @@ export function SkillPickerView({
               autoFocus
               aria-label={t('picker.search')}
               placeholder={t('picker.search')}
-              onChange={(event) => { setQuery(event.target.value) }}
+              onChange={changeQuery}
             />
           </div>
           <div className={css.list} role="listbox" aria-label={t('picker.results')}>

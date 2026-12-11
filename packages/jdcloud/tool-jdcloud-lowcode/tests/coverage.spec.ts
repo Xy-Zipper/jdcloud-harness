@@ -1,10 +1,10 @@
 import { unsupportedModel } from '@deepseek-ai/dsh-agent-loop-testkit'
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
-import * as NativeExecutor from '@deepseek-ai/dsh-tool-executor-native'
+import * as NativeRegistry from '@deepseek-ai/dsh-tool-registry-native'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry, { agentEvents, type Agent } from '@deepseek-ai/dsh-agent'
-import { createInboxStub } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createInboxStub, createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
 import {
   AttachmentId,
   type FileAttachmentRef,
@@ -14,7 +14,7 @@ import type {
   JdcloudAuthStatus,
 } from '@deepseek-ai/dsh-api-jdcloud-auth-controller'
 import { createUserMessage, ToolCallId, type UserMessage } from '@deepseek-ai/dsh-llm'
-import { Session, SessionId } from '@deepseek-ai/dsh-session'
+import { SessionId } from '@deepseek-ai/dsh-session'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
@@ -88,9 +88,9 @@ function currentUser(): Record<string, unknown> {
 }
 
 /** Build the complete live Agent surface required by AgentRegistry and ToolRuntime. */
-function makeAgent(ctx: Context, rawId = 'coverage-agent', status: Agent['status'] = 'running'): Agent {
+async function makeAgent(ctx: Context, rawId = 'coverage-agent', status: Agent['status'] = 'running'): Promise<Agent> {
   const id = SessionId(rawId)
-  const session = Session.create(id)
+  const session = await createUnpublishedSession(ctx, { id })
   return {
     id,
     options: {},
@@ -127,10 +127,11 @@ async function services(options: {
 } = {}): Promise<Services> {
   const ctx = new Context()
   contexts.push(ctx)
+  await ctx.plugin(MemorySessionDataService)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(SystemPrompt, { personaPrefix: '' })
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(NativeExecutor)
+  await ctx.plugin(NativeRegistry)
   await ctx.plugin(AgentRegistry)
   ctx.provide('attachments', {
     readImage: vi.fn(),
@@ -197,7 +198,7 @@ async function toolHarness(options: {
       maxOutputBytes: options.maxOutputBytes ?? 8_192,
     },
   )
-  const agent = makeAgent(mounted.ctx, 'coverage-agent', options.status)
+  const agent = await makeAgent(mounted.ctx, 'coverage-agent', options.status)
   if (options.registerAgent !== false) mounted.ctx.agents.register(agent)
   if (options.openTurn !== false) agent.session.append('turn/start', { turn: 1 })
   if (options.snapshot !== false) snapshots.set(agent, options.snapshot ?? SNAPSHOT)
@@ -259,7 +260,7 @@ describe('plugin configuration and prompt branches', () => {
   it('resolves omitted limits and rejects each unsafe or non-positive direct configuration', async () => {
     const mounted = await services()
     const fiber = await mounted.ctx.plugin(LowcodePlugin, {})
-    expect(mounted.ctx.tools.schemas()).toHaveLength(11)
+    expect(mounted.ctx.tools.getAll()).toHaveLength(11)
     await fiber.dispose()
 
     for (const maxPageSize of [0, 1.5]) {
@@ -279,7 +280,7 @@ describe('plugin configuration and prompt branches', () => {
   it('passes through rejected, aborted, non-browser, and plugin-only proposed steps', async () => {
     const mounted = await services({ response: () => currentUser() })
     await mounted.ctx.plugin(LowcodePlugin, {})
-    const agent = makeAgent(mounted.ctx)
+    const agent = await makeAgent(mounted.ctx)
     mounted.ctx.agents.register(agent)
 
     await expect(preStep(
@@ -322,7 +323,7 @@ describe('plugin configuration and prompt branches', () => {
     const mounted = await services({ response: () => currentUser() })
     mounted.setStatus({ authenticated: false, baseUrl: 'https://lowcode.example.test' })
     await mounted.ctx.plugin(LowcodePlugin, {})
-    const agent = makeAgent(mounted.ctx)
+    const agent = await makeAgent(mounted.ctx)
     mounted.ctx.agents.register(agent)
 
     await expect(preStep(
@@ -343,7 +344,7 @@ describe('plugin configuration and prompt branches', () => {
       },
     })
     await mounted.ctx.plugin(LowcodePlugin, {})
-    const agent = makeAgent(mounted.ctx)
+    const agent = await makeAgent(mounted.ctx)
     mounted.ctx.agents.register(agent)
 
     await expect(preStep(
@@ -380,7 +381,7 @@ describe('plugin configuration and prompt branches', () => {
       },
     })
     await mounted.ctx.plugin(LowcodePlugin, { organizationCacheTtlMs: 100 })
-    const agent = makeAgent(mounted.ctx)
+    const agent = await makeAgent(mounted.ctx)
     mounted.ctx.agents.register(agent)
     agent.session.append('turn/start', { turn: 1 })
     const enter = () => Promise.resolve({ kind: 'enter' as const, messages: [browserMessage()] })
@@ -429,7 +430,7 @@ describe('plugin configuration and prompt branches', () => {
       },
     })
     await mounted.ctx.plugin(LowcodePlugin, {})
-    const agent = makeAgent(mounted.ctx)
+    const agent = await makeAgent(mounted.ctx)
     mounted.ctx.agents.register(agent)
     agent.session.append('turn/start', { turn: 1 })
     await preStep(

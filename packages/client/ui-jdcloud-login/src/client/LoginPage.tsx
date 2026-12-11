@@ -1,8 +1,8 @@
 /** JDCloud login form shown while the Host has no usable token. */
 
 import { useEffect, useState, type FormEvent } from 'react'
-import { Button } from '@deepseek-ai/dsh-client-ui-primitives'
-import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots'
+import { Button } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { InjectFace, PropsLocale, PropsRuntime } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { JdcloudLoginRequest } from '@deepseek-ai/dsh-api-jdcloud-auth-controller/types'
 import { JdcloudBrandMark } from './Brand.tsx'
 import { NS } from './locales.ts'

@@ -82,11 +82,6 @@ class FakeFileSystem extends FileSystem {
     this.files.set(target.targetKey, content)
     return { operation: before !== null ? 'update' : 'create', version: brandString<FsVersion>('v2'), before, after: content }
   }
-  override async writeBytes(target: FsTarget, content: Uint8Array): Promise<{ operation: 'create' | 'update'; version: FsVersion }> {
-    const before = this.files.has(target.targetKey)
-    this.files.set(target.targetKey, new TextDecoder().decode(content))
-    return { operation: before ? 'update' : 'create', version: brandString<FsVersion>('v2') }
-  }
   override async editText(target: FsTarget, edit: FsEditRequest): Promise<FsEditOutcome> {
     const content = this.files.get(target.targetKey) ?? ''
     const after = content.split(edit.oldString).join(edit.newString)
@@ -160,6 +155,14 @@ describe('FileSystem provider seam', () => {
     const fs = ctx.fs as FakeFileSystem
     await expect(fs.watch(await fs.resolve('a.txt'), () => {}, new AbortController().signal))
       .rejects.toMatchObject({ code: 'FS_IO_ERROR' })
+  })
+
+  it('rejects a byte write when a provider cannot store bytes', async () => {
+    const ctx = new Context()
+    await ctx.plugin(FakeFileSystem)
+    const fs = ctx.fs as FakeFileSystem
+    await expect(fs.writeBytes(await fs.resolve('a.bin'), new Uint8Array([1, 2])))
+      .rejects.toThrow('This filesystem provider cannot write bytes.')
   })
 
   it('listDir returns child entry targets without reading file content', async () => {

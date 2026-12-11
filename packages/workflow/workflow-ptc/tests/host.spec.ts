@@ -4,7 +4,9 @@ import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
 import { PtcRuntime } from '@deepseek-ai/dsh-ptc-runtime'
 import type { PtcBindingFunction, PtcRunRequest, PtcRunResult, PtcRunSpec } from '@deepseek-ai/dsh-ptc-runtime'
-import SessionStore, { type SessionId } from '@deepseek-ai/dsh-session'
+import { type SessionId } from '@deepseek-ai/dsh-session'
+import SessionStore from '@deepseek-ai/dsh-session-store'
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjections from '@deepseek-ai/dsh-session-projection'
 import SandboxPolicy from '@deepseek-ai/dsh-sandbox-policy'
 import SubagentRuntime from '@deepseek-ai/dsh-subagent'
@@ -35,6 +37,7 @@ async function setup(execute?: (bindings: HostBindings, spec: PtcRunSpec) => Pro
   const ctx = new Context()
   onTestFinished(async () => { await ctx.fiber.dispose() })
   await ctx.plugin(SessionStore)
+  await ctx.plugin(PersistedSessionDataService)
   await ctx.plugin(SessionProjections)
   await ctx.plugin(AgentRegistry)
   await ctx.plugin(SandboxPolicy, { mode: 'read-only' })
@@ -238,6 +241,15 @@ describe('workflow runtime outcomes', () => {
       const result = await handle.result
       expect(result.stopReason).toBe('error')
       expect(result.error).toContain(message)
+    } finally { await handle.dispose() }
+  })
+
+  it('accepts a complete workflow value when incidental runtime output was truncated', async () => {
+    const value = { value: 42, stopReason: 'completed', agentsStarted: 0 }
+    const { start } = await setup(() => Promise.resolve({ output: [], value, outputTruncated: true }))
+    const handle = start()
+    try {
+      expect(await handle.result).toEqual(value)
     } finally { await handle.dispose() }
   })
 

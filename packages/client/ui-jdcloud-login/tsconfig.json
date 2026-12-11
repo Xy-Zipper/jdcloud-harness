@@ -19,7 +19,7 @@
     { "path": "../ui-renderer" },
     { "path": "../ui-sidebar" },
     { "path": "../ui-sidebar-right" },
-    { "path": "../ui-workspace" },
+    { "path": "../ui-workspace/tsconfig.client.json" },
     { "path": "../ui-slots" },
     { "path": "../../host/webserver" }
   ]

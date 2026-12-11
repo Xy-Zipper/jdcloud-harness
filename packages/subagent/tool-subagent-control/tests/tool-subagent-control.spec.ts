@@ -5,7 +5,8 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool, projectToolSchema } from '@deepseek-ai/dsh-tools'
+import { ToolStep } from '@deepseek-ai/dsh-tools/pipeline'
 import { renderContextSnapshot } from '@deepseek-ai/dsh-system-prompt'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { brandString } from '@deepseek-ai/dsh-brand'
@@ -16,6 +17,7 @@ import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-test
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import SubagentRuntime, { SubagentError } from '@deepseek-ai/dsh-subagent'
+import TeamService from '@deepseek-ai/dsh-agent-team'
 import * as SubagentFork from '@deepseek-ai/dsh-subagent-fork-in-process'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
 import type { GenerateOptions, StreamChunk } from '@deepseek-ai/dsh-llm'
@@ -117,8 +119,9 @@ async function waitNoActivation(ctx: Context, childId: SessionId): Promise<void>
 describe('dsh-tool-subagent-control', () => {
   it('registers send_message once, globally, with the two required parameters', async () => {
     const { ctx } = await setup([])
-    const schemas = ctx.tools.schemas().filter(schema => schema.name === 'send_message')
+    const schemas = ctx.tools.getAll().filter(schema => schema.name === 'send_message')
     expect(schemas).toHaveLength(1)
+    expect(ctx.tools.get('send_message')?.environment).toBe('independent')
     const props = (schemas[0]!.parameters as { properties?: Record<string, unknown> }).properties ?? {}
     expect(Object.keys(props).sort()).toEqual(['agent', 'message'])
     // The continuable path has no Task, so the schema must not promise one.
@@ -153,8 +156,8 @@ describe('dsh-tool-subagent-control', () => {
     const child = ctx.agents.get(started.childId)
     if (child === undefined) throw new Error('expected a live fork child')
 
-    const parentSchemas = ctx.tools.schemas(parent)
-    const childSchemas = ctx.tools.schemas(child)
+    const parentSchemas = ctx.tools.getAll(parent).map(tool => projectToolSchema(tool, true))
+    const childSchemas = ctx.tools.getAll(child).map(tool => projectToolSchema(tool, true))
     expect(JSON.stringify(childSchemas)).toBe(JSON.stringify(parentSchemas))
     expect(childSchemas.map(schema => schema.name)).not.toContain('report')
 
@@ -168,9 +171,9 @@ describe('dsh-tool-subagent-control', () => {
     const prompt = loaded.events[promptIndex]
     if (prompt?.type !== 'user/message') throw new Error('expected the initial fork task')
     const texts = prompt.data.content.flatMap(block => block.type === 'text' ? [block.text] : [])
-    expect(texts[0]).toBe('fork task')
-    expect(texts[1]).toContain('Your final answer is delivered automatically')
-    expect(texts[1]).not.toContain('send_message')
+    expect(texts.slice(0, 2)).toEqual(['Agent lead sent a message: ', 'fork task'])
+    expect(texts[2]).toContain('Your final answer is delivered automatically')
+    expect(texts[2]).not.toContain('send_message')
     expect(JSON.stringify(adapter.requests[1]!.messages)).toContain('You are a subagent delegated by agent')
     expect(loaded.events.some(event => event.type === 'user/message' && event.data.source.kind === 'runtime-context'
       && JSON.stringify(event.data.content).includes('You are a subagent delegated by agent'))).toBe(true)
@@ -203,9 +206,10 @@ describe('dsh-tool-subagent-control', () => {
   })
 
   it.each([
+    { name: 'send_message', instruction: 'use send_message to send a self-contained result to the agent that delegated you', other: 'Use list_agents' },
     { name: 'send_message', instruction: 'To message other agents', other: 'Use list_agents' },
     { name: 'list_agents', instruction: 'Use list_agents', other: 'To message other agents' },
-  ])('gates $name guidance independently in an agent scope', async ({ name, instruction, other }) => {
+  ])('keeps $name guidance "$instruction" when an agent scope shadows or restricts the tool', async ({ name, instruction, other }) => {
     const { ctx, parent } = await setup([])
     const { agent: child } = await ctx.agents.create({
       sessionId: brandString<SessionId>('communication-child'),
@@ -220,17 +224,36 @@ describe('dsh-tool-subagent-control', () => {
       output: { schema: { type: 'object', additionalProperties: false, properties: {} }, render: () => [] },
       execute: () => Promise.resolve({}),
     }))
-    expect(await communication()).not.toContain(instruction)
+    expect(await communication()).toContain(instruction)
     expect(await communication()).toContain(other)
     expect(await communication()).toContain('You are a subagent delegated by agent "lead".\nYour name is "communication-child".')
     off()
-    expect(await communication()).toContain(instruction)
     child.ctx.tools.restrict({ deny: [name] })
-    const toolSet = await ctx.tools.resolve({ agent: child, modelSelection: { provider: 'mock', model: 'mock' }, signal: testToolSignal })
-    const filtered = renderContextSnapshot(await ctx.systemPrompt.assemble({ agent: child, scope: child, toolSet }))
-    expect(filtered).not.toContain(instruction)
+    expect(ctx.tools.getAll(child).map(tool => tool.name)).not.toContain(name)
+    const toolStep = ToolStep.capture(ctx.tools, child)
+    const filtered = renderContextSnapshot(await ctx.systemPrompt.assemble({ agent: child, scope: child, toolStep }))
+    expect(filtered).toContain(instruction)
     expect(filtered).toContain(other)
-    toolSet.dispose()
+  })
+
+  it('asks a delegated agent to report with send_message only while Team mode is off', async () => {
+    const { ctx, parent } = await setup([])
+    await ctx.plugin(TeamService)
+    const { agent: child } = await ctx.agents.create({
+      sessionId: brandString<SessionId>('team-child'),
+      meta: { origin: 'subagent', parentSession: parent.id },
+      setup: (_ctx, agent) => { bindSubagentActivation(ctx, agent, parent) },
+    })
+    const report = 'When you finish, use send_message to send a self-contained result to the agent that delegated you.'
+    const communication = async () => renderContextSnapshot(await ctx.systemPrompt.assemble({ agent: child, scope: child }))
+    await ctx.agentTeams.setEnabled(parent, false)
+    expect(await communication()).toContain(report)
+    await ctx.agentTeams.setEnabled(parent, true)
+    const team = await communication()
+    expect(team).not.toContain(report)
+    expect(team).toContain('To message other agents')
+    await ctx.agentTeams.setEnabled(parent, false)
+    expect(await communication()).toContain(report)
   })
 
   it('keeps collaboration instructions when controls are mounted in an agent scope', async () => {
@@ -287,7 +310,7 @@ describe('dsh-tool-subagent-control', () => {
     }
   })
 
-  it('keeps required identity while both discovery and messaging are filtered', async () => {
+  it('keeps identity and messaging guidance while both discovery and messaging are filtered', async () => {
     const { ctx, parent } = await setup([])
     ctx.systemPrompt.suppressRuntimeContext()
     const available = await ctx.systemPrompt.assemble({ agent: parent, scope: parent })
@@ -296,14 +319,13 @@ describe('dsh-tool-subagent-control', () => {
     expect(renderContextSnapshot(available)).toContain('Use list_agents')
     expect(renderContextSnapshot(available)).toContain('To message other agents')
     parent.ctx.tools.restrict({ deny: ['send_message', 'list_agents'] })
-    const toolSet = await ctx.tools.resolve({ agent: parent, modelSelection: { provider: 'mock', model: 'mock' }, signal: testToolSignal })
-    const filtered = await ctx.systemPrompt.assemble({ agent: parent, scope: parent, toolSet })
+    expect(ctx.tools.getAll(parent).map(tool => tool.name)).not.toContain('list_agents')
+    const filtered = await ctx.systemPrompt.assemble({ agent: parent, scope: parent, toolStep: ToolStep.capture(ctx.tools, parent) })
     expect(filtered.tools.some(tool => tool.name === 'list_agents')).toBe(false)
     const context = renderContextSnapshot(filtered)
     expect(context).toContain('You are the root agent. Your name is "lead".')
-    expect(context).not.toContain('Use list_agents')
-    expect(context).not.toContain('To message other agents')
-    toolSet.dispose()
+    expect(context).toContain('Use list_agents')
+    expect(context).toContain('To message other agents')
   })
 
   it.each(['parent', 'caller'] as const)('keeps %s result delivery independent of messaging tools', async (delivery) => {
@@ -424,6 +446,7 @@ describe('dsh-tool-subagent-control', () => {
         : [])
       : [])
     expect(prompts).toEqual([
+      'Agent lead sent a message: ',
       'long work',
       'Agent lead sent a message: ',
       'also consider Y',
@@ -486,7 +509,7 @@ describe('dsh-tool-subagent-control', () => {
     expect(await communication()).toContain('You are a subagent delegated by agent')
     const names = ['send_message', 'list_agents', 'wait_agent']
     if (config.interrupt !== false) names.push('interrupt_agent')
-    for (const name of names) expect(ctx.tools.schemas().filter(schema => schema.name === name)).toHaveLength(1)
+    for (const name of names) expect(ctx.tools.getAll().filter(schema => schema.name === name)).toHaveLength(1)
     expect(ctx.tools.get('list_agents')?.description).not.toContain('interrupt')
     if (config.interrupt === false) {
       expect(ctx.tools.get('interrupt_agent')).toBeUndefined()
@@ -499,7 +522,7 @@ describe('dsh-tool-subagent-control', () => {
     const reloaded = await ctx.plugin(tool)
     expect(await communication()).toContain('You are a subagent delegated by agent')
     for (const name of ['send_message', 'interrupt_agent', 'list_agents', 'wait_agent']) {
-      expect(ctx.tools.schemas().filter(schema => schema.name === name)).toHaveLength(1)
+      expect(ctx.tools.getAll().filter(schema => schema.name === name)).toHaveLength(1)
     }
     await reloaded.dispose()
   })
@@ -521,8 +544,9 @@ describe('dsh-tool-subagent-control', () => {
 describe('dsh-tool-subagent-control interrupt_agent', () => {
   it('registers interrupt_agent with the single agent parameter and current-turn wording', async () => {
     const { ctx } = await setup([])
-    const schemas = ctx.tools.schemas().filter(schema => schema.name === 'interrupt_agent')
+    const schemas = ctx.tools.getAll().filter(schema => schema.name === 'interrupt_agent')
     expect(schemas).toHaveLength(1)
+    expect(ctx.tools.get('interrupt_agent')?.environment).toBe('independent')
     const props = (schemas[0]!.parameters as { properties?: Record<string, unknown> }).properties ?? {}
     expect(Object.keys(props)).toEqual(['agent'])
     expect(schemas[0]!.description).toContain('stop its current work')
@@ -578,6 +602,7 @@ describe('dsh-tool-subagent-control interrupt_agent', () => {
         : [])
       : [])
     expect(prompts).toEqual([
+      'Agent lead sent a message: ',
       'long work',
       'Agent lead sent a message: ',
       'parked follow-up',

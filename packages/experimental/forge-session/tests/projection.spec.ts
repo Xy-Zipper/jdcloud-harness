@@ -1,17 +1,27 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, onTestFinished } from 'vitest'
+import { Context } from '@deepseek-ai/cordis'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { createAssistantMessage, createToolResultMessage, type ToolCallId } from '@deepseek-ai/dsh-llm'
-import { appendPluginRecord, Session, type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { type SessionId, SessionSeq } from '@deepseek-ai/dsh-session'
+import { appendPluginRecord, type Session } from '@deepseek-ai/dsh-session-store'
+import { createUnpublishedSession, MemorySessionDataService } from '@deepseek-ai/dsh-agent-loop-testkit'
+import type { SessionEvent } from '@deepseek-ai/dsh-session'
+import { GH_COMMANDS } from '@deepseek-ai/dsh-experimental-forge-github/src/commands.ts'
+import { compileRules } from '../src/commands.ts'
 import { forgeChangeRequestsProjection } from '../src/projection.ts'
 import type { ForgeChangeRequestsState } from '../src/index.ts'
 import { programTurn, pullUrl, pushOutput, shellTurn } from './fixtures.ts'
 
-const { apply, init, stateSchema } = forgeChangeRequestsProjection
+const rules = compileRules([GH_COMMANDS])
+const projection = forgeChangeRequestsProjection(rules)
+const { stateSchema } = projection
+const apply = (state: ForgeChangeRequestsState, event: SessionEvent): ForgeChangeRequestsState => projection.apply(state, event)
+const init = (session: Session): ForgeChangeRequestsState => projection.init(session.header, session.inheritedEventCount)
 
 function fold(session: Session): ForgeChangeRequestsState {
   return session.snapshotEvents().reduce<ForgeChangeRequestsState>(
     (state, event) => apply(state, event),
-    init(),
+    init(session),
   )
 }
 
@@ -19,10 +29,18 @@ function created(number: number): string {
   return `${pullUrl(number)}\n[stderr]\nCreating pull request for feat into main in octo/demo\n`
 }
 
+async function memoryContext(): Promise<Context> {
+  const ctx = new Context()
+  await ctx.plugin(MemorySessionDataService)
+  onTestFinished(() => ctx.fiber.dispose())
+  return ctx
+}
+
 describe('forgeChangeRequests projection', () => {
-  it('shows clients every binding, hidden ones included, and keeps that view while only pending calls and pushes change', () => {
-    const session = Session.create(brandString<SessionId>('client-view'))
-    const { view, viewSchema } = forgeChangeRequestsProjection.wire
+  it('shows clients every binding, hidden ones included, and keeps that view while only pending calls and pushes change', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('client-view') })
+    const { viewSchema } = projection.wire
+    const view = (state: ForgeChangeRequestsState) => projection.wire.view(state)
     shellTurn(session, [{ callId: 'create', command: 'gh pr create --fill', output: created(1) }])
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'track', url: pullUrl(2) })
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'dismiss', url: pullUrl(2) })
@@ -41,8 +59,8 @@ describe('forgeChangeRequests projection', () => {
     expect(view(pushed)).toBe(view(bound))
   })
 
-  it('starts empty and keeps the state reference for unrelated events', () => {
-    const session = Session.create(brandString<SessionId>('unrelated'))
+  it('starts empty and keeps the state reference for unrelated events', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('unrelated') })
     shellTurn(session, [
       { callId: 'list', command: 'ls', output: 'README.md' },
       { callId: 'read', command: 'gh pr create', output: created(1), tool: 'read' },
@@ -56,8 +74,8 @@ describe('forgeChangeRequests projection', () => {
     for (const event of session.snapshotEvents()) expect(apply(state, event)).toBe(state)
   })
 
-  it('binds every pull request URL a create result prints, once', () => {
-    const session = Session.create(brandString<SessionId>('create'))
+  it('binds every pull request URL a create result prints, once', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('create') })
     shellTurn(session, [{ callId: 'create', command: 'gh pr create --fill', output: `${created(1)}${pullUrl(1)}/files\n${pullUrl(2)}` }])
     shellTurn(session, [{ callId: 'again', command: 'gh pr create --fill', output: created(1).replace('https', 'http') }])
 
@@ -67,8 +85,8 @@ describe('forgeChangeRequests projection', () => {
     ])
   })
 
-  it('binds from pwsh calls and from results with a nonzero exit marker', () => {
-    const session = Session.create(brandString<SessionId>('pwsh'))
+  it('binds from pwsh calls and from results with a nonzero exit marker', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('pwsh') })
     shellTurn(session, [{
       callId: 'exists',
       command: 'gh pr create --fill',
@@ -79,8 +97,8 @@ describe('forgeChangeRequests projection', () => {
     expect(fold(session).bindings).toEqual([{ url: pullUrl(4), origin: 'created', dismissed: false }])
   })
 
-  it('binds nothing from failed tool executions or from output of other commands', () => {
-    const session = Session.create(brandString<SessionId>('failed'))
+  it('binds nothing from failed tool executions or from output of other commands', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('failed') })
     shellTurn(session, [
       { callId: 'failed', command: 'gh pr create --fill', output: created(1), isError: true },
       { callId: 'list', command: 'gh pr list --json url', output: pullUrl(2) },
@@ -89,15 +107,15 @@ describe('forgeChangeRequests projection', () => {
     expect(fold(session)).toEqual({ pending: [], bindings: [], pushes: [] })
   })
 
-  it('reads evidence only from text blocks and ignores shell calls without a command', () => {
-    const session = Session.create(brandString<SessionId>('blocks'))
+  it('reads evidence only from text blocks and ignores shell calls without a command', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('blocks') })
     shellTurn(session, [{ callId: 'create', command: 'gh pr create --fill', output: 'placeholder' }])
     const events = session.snapshotEvents()
     const index = events.findIndex(event => event.type === 'tool/result')
     const result = events[index]
     const call = events.find(event => event.type === 'tool/call')
     if (result?.type !== 'tool/result' || call?.type !== 'tool/call') throw new Error('missing shell call')
-    const empty = init()
+    const empty = init(session)
     const before = events.slice(0, index).reduce<ForgeChangeRequestsState>((state, event) => apply(state, event), empty)
     const mixed = {
       ...result,
@@ -115,8 +133,8 @@ describe('forgeChangeRequests projection', () => {
     expect(apply(empty, { ...call, data: { ...call.data, arguments: '{"cmd":"gh pr create"}' } })).toBe(empty)
   })
 
-  it('records pushed branches with the reporting result sequence number and moves a repeated push last', () => {
-    const session = Session.create(brandString<SessionId>('push'))
+  it('records pushed branches with the reporting result sequence number and moves a repeated push last', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('push') })
     shellTurn(session, [{ callId: 'one', command: 'git push -u origin feat', output: pushOutput('feat') }])
     shellTurn(session, [{ callId: 'two', command: 'git push -u origin other', output: pushOutput('other') }])
     shellTurn(session, [{ callId: 'three', command: 'git push', output: pushOutput('feat') }])
@@ -128,8 +146,8 @@ describe('forgeChangeRequests projection', () => {
     ])
   })
 
-  it('reads both kinds of evidence from one command and nothing from push output of a create command', () => {
-    const session = Session.create(brandString<SessionId>('both'))
+  it('reads both kinds of evidence from one command and nothing from push output of a create command', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('both') })
     shellTurn(session, [
       { callId: 'both', command: 'git push -u origin feat && gh pr create --fill', output: `${pushOutput('feat')}\n${pullUrl(3)}` },
       { callId: 'create', command: 'gh pr create --fill', output: pushOutput('ignored') },
@@ -141,8 +159,8 @@ describe('forgeChangeRequests projection', () => {
     expect(state.pushes.map(push => push.branch)).toEqual(['feat'])
   })
 
-  it('binds the change request a view, edit, or checkout names or prints as its own, and no other links', () => {
-    const session = Session.create(brandString<SessionId>('referenced'))
+  it('binds the change request a view, edit, or checkout names or prints as its own, and no other links', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('referenced') })
     shellTurn(session, [
       { callId: 'view', command: 'gh pr view 7', output: ['title:\tAdd it', `url:\t${pullUrl(7)}`, '--', `Stacked on ${pullUrl(8)}`].join('\n') },
       { callId: 'json', command: 'gh pr view 6 --json number,url,body', output: JSON.stringify({ number: 6, url: pullUrl(6), body: `see ${pullUrl(8)}` }) },
@@ -158,8 +176,8 @@ describe('forgeChangeRequests projection', () => {
     ])
   })
 
-  it('keeps a dismissed change request hidden from later references, binds as created alongside a create, and binds nothing from a failed execution', () => {
-    const session = Session.create(brandString<SessionId>('referenced-rules'))
+  it('keeps a dismissed change request hidden from later references, binds as created alongside a create, and binds nothing from a failed execution', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('referenced-rules') })
     shellTurn(session, [{ callId: 'view', command: `gh pr view ${pullUrl(1)}`, output: `url:\t${pullUrl(1)}` }])
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'dismiss', url: pullUrl(1) })
     shellTurn(session, [
@@ -175,8 +193,8 @@ describe('forgeChangeRequests projection', () => {
     ])
   })
 
-  it('binds a numbered PR in an explicit host repository when JSON omits the URL', () => {
-    const session = Session.create(brandString<SessionId>('numbered-reference'))
+  it('binds a numbered PR in an explicit host repository when JSON omits the URL', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('numbered-reference') })
     shellTurn(session, [{
       callId: 'view',
       command: 'gh pr view 5960 --repo fake.test/octo/demo --json number,title,body 2>&1 | head -200',
@@ -185,8 +203,8 @@ describe('forgeChangeRequests projection', () => {
     expect(fold(session).bindings).toEqual([{ url: pullUrl(5960), origin: 'referenced', dismissed: false }])
   })
 
-  it('folds only the first result of a call and drops calls without results at turn end', () => {
-    const session = Session.create(brandString<SessionId>('pending'))
+  it('folds only the first result of a call and drops calls without results at turn end', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('pending') })
     shellTurn(session, [{ callId: 'create', command: 'gh pr create --fill', output: created(1) }])
     const result = session.snapshotEvents().find(event => event.type === 'tool/result')
     if (result?.type !== 'tool/result') throw new Error('missing result')
@@ -211,7 +229,7 @@ describe('forgeChangeRequests projection', () => {
     }, { surfaceOp: 'append' })
     session.append('tool/call', { turn: 2, step: 1, callId: brandString<ToolCallId>('orphan'), name: 'bash', arguments: '{"command":"git push"}' })
     const open = fold(session)
-    expect(open.pending).toEqual([{ callId: 'orphan', urls: null, pushes: true, named: [] }])
+    expect(open.pending).toEqual([{ callId: 'orphan', urls: null, pushes: true, named: [], rules: [] }])
 
     session.append('step/end', { turn: 2, step: 1 })
     session.append('turn/end', { turn: 2, reason: { kind: 'completed' } })
@@ -223,8 +241,8 @@ describe('forgeChangeRequests projection', () => {
     expect(closed.pushes).toBe(open.pushes)
   })
 
-  it('applies discover, track, and dismiss records by URL identity', () => {
-    const session = Session.create(brandString<SessionId>('records'))
+  it('applies discover, track, and dismiss records by URL identity', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('records') })
     shellTurn(session, [{ callId: 'create', command: 'gh pr create --fill', output: created(1) }])
     const record = (action: 'track' | 'dismiss' | 'discover', url: string) => {
       appendPluginRecord(session, 'plugin:forge-session/binding', { action, url })
@@ -246,8 +264,8 @@ describe('forgeChangeRequests projection', () => {
     ])
   })
 
-  it('binds shell calls inside a PTC program by the rules of direct calls, from both shells and despite a failed program', () => {
-    const session = Session.create(brandString<SessionId>('program'))
+  it('binds shell calls inside a PTC program by the rules of direct calls, from both shells and despite a failed program', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('program') })
     programTurn(session, 'program', [
       { command: 'gh pr create --fill', output: created(1) },
       { command: 'gh pr view 7', output: ['title:\tAdd it', `url:\t${pullUrl(7)}`, '--', `Stacked on ${pullUrl(8)}`].join('\n') },
@@ -271,8 +289,8 @@ describe('forgeChangeRequests projection', () => {
     })
   })
 
-  it('records branches a program pushes with the dispatch sequence number', () => {
-    const session = Session.create(brandString<SessionId>('program-push'))
+  it('records branches a program pushes with the dispatch sequence number', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('program-push') })
     programTurn(session, 'program', [
       { command: 'git push -u origin feat', output: pushOutput('feat') },
       { command: 'git push -u origin other', output: pushOutput('other') },
@@ -285,8 +303,8 @@ describe('forgeChangeRequests projection', () => {
     ])
   })
 
-  it('keeps the state reference for program dispatches that fail, carry no evidence, or run other tools', () => {
-    const session = Session.create(brandString<SessionId>('program-unrelated'))
+  it('keeps the state reference for program dispatches that fail, carry no evidence, or run other tools', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('program-unrelated') })
     programTurn(session, 'program', [
       { command: 'gh pr create --fill', output: created(1), isError: true },
       { command: `gh pr checkout ${pullUrl(9)}`, output: 'boom', isError: true },
@@ -305,8 +323,8 @@ describe('forgeChangeRequests projection', () => {
     for (const event of session.snapshotEvents()) expect(apply(state, event)).toBe(state)
   })
 
-  it('keeps a dismissed binding hidden when a program references it again', () => {
-    const session = Session.create(brandString<SessionId>('program-dismissed'))
+  it('keeps a dismissed binding hidden when a program references it again', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('program-dismissed') })
     programTurn(session, 'first', [{ command: `gh pr view ${pullUrl(1)}`, output: `url:\t${pullUrl(1)}` }])
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'dismiss', url: pullUrl(1) })
     const dismissed = fold(session)
@@ -316,8 +334,8 @@ describe('forgeChangeRequests projection', () => {
     expect(dismissed.bindings).toEqual([{ url: pullUrl(1), origin: 'referenced', dismissed: true }])
   })
 
-  it('round-trips state through JSON and rejects malformed state', () => {
-    const session = Session.create(brandString<SessionId>('schema'))
+  it('round-trips state through JSON and rejects malformed state', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('schema') })
     shellTurn(session, [{ callId: 'push', command: 'git push', output: pushOutput('feat') }])
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'track', url: pullUrl(1) })
     const state = fold(session)
@@ -327,8 +345,8 @@ describe('forgeChangeRequests projection', () => {
     expect(() => stateSchema.parse({ ...state, extra: true })).toThrow()
   })
 
-  it('replays confirmed references without restoring hidden bindings or changing their first origin', () => {
-    const session = Session.create(brandString<SessionId>('confirmed-reference'))
+  it('replays confirmed references without restoring hidden bindings or changing their first origin', async () => {
+    const session = await createUnpublishedSession(await memoryContext(), { id: brandString<SessionId>('confirmed-reference') })
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'reference', url: pullUrl(9) })
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'dismiss', url: pullUrl(9) })
     appendPluginRecord(session, 'plugin:forge-session/binding', { action: 'reference', url: pullUrl(9) })

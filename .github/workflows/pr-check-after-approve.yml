@@ -11,6 +11,9 @@ permissions:
 concurrency:
   group: pr-check-after-approve-${{ github.event.pull_request.number }}
   cancel-in-progress: true
+env:
+  # Experimental TypeScript compiler switch (docs/development.md#typescript-project-layout).
+  DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER: ${{ vars.DSH_EXPERIMENTAL_TYPESCRIPT_COMPILER }}
 jobs:
   approve:
     name: Approve Check
@@ -36,7 +39,7 @@ jobs:
 
       - uses: actions/setup-node@v7.0.0
         with:
-          node-version: '24'
+          node-version: '^24.22.3'
           package-manager-cache: false
 
       # The check app's token makes the review check run its own row instead of joining this workflow's suite.

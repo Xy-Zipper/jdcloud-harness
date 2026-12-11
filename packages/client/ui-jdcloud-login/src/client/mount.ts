@@ -45,7 +45,7 @@ function readTransferCredentials(): LoginTransferCredentials | undefined {
   }
 }
 
-declare module '@deepseek-ai/dsh-client-ui-slots' {
+declare module '@deepseek-ai/dsh-client-ui-slots/client' {
   interface LocaleNamespaceMap {
     /** JDCloud authentication-page copy. */
     'jdcloud.login': import('./locales.ts').JdcloudLoginKey

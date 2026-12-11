@@ -21,7 +21,7 @@
 import { readFile, readdir, writeFile } from 'node:fs/promises'
 import { existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { isSurfaceEligibleType } from '@deepseek-ai/dsh-session/surface'
+import { isSurfaceEligibleType } from '@deepseek-ai/dsh-session/types'
 import { SESSION_FORMAT_VERSION } from '@deepseek-ai/dsh-session'
 import { describe, expect, it } from 'vitest'
 import { type AgentUnderTest, type HarvestedLog, type InputScript, runScenario } from './harness.ts'
@@ -401,8 +401,8 @@ function pinningHeaderPayloads(rawLog: string, ctx: NormalizeContext): unknown[]
 }
 
 /**
- * The rendered prompt text of one parsed `system/message` record: its single
- * text block, or `''` when the empty `content` records "no system prompt".
+ * Render one parsed `system/message` with blank lines between its text blocks.
+ * Empty content records no system prompt.
  * Any other record yields `undefined`.
  */
 function systemPromptOf(record: Record<string, unknown>): string | undefined {
@@ -410,8 +410,9 @@ function systemPromptOf(record: Record<string, unknown>): string | undefined {
   const data = record.data as { message?: { content?: unknown } } | undefined
   const content = data?.message?.content
   if (!Array.isArray(content)) return undefined
-  const block = content[0] as { text?: unknown } | undefined
-  return content.length === 0 ? '' : typeof block?.text === 'string' ? block.text : undefined
+  const texts = content.map((block: { text?: unknown }) => block.text)
+  if (!texts.every((text): text is string => typeof text === 'string')) return undefined
+  return texts.map(text => text.trim()).filter(Boolean).join('\n\n')
 }
 
 /** Extract every array-valued tool catalog from a normalized header sequence. */
@@ -1156,7 +1157,8 @@ export function stabilizeRefreshLog(
     let record = records[i] as Record<string, unknown>
     const existingRecord = existingRecords[existingIndex]
     const memberCount = packedTimes(record)?.length ?? 1
-    const insertedTitle = record.type === 'session/title' && existingRecord?.type !== 'session/title'
+    // A role without a prior fixture has nothing to align against: every record is new, so its own time stands.
+    const insertedTitle = existingRecords.length > 0 && record.type === 'session/title' && existingRecord?.type !== 'session/title'
     if (insertedTitle) {
       /* v8 ignore next -- a title is turn-enclosed, so a preceding event time exists in every valid fixture. */
       if (typeof previousEventTime !== 'number') throw new Error('acp-snapshot: inserted title has no preceding event time')

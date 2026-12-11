@@ -12,6 +12,8 @@ import { defaultWorkspaceDirectory, validateDocumentsDirectory } from './default
 import type {
   WorkspaceArchiveSessionRequest,
   WorkspaceArchiveValue,
+  WorkspaceArchiveAllSessionsRequest,
+  WorkspaceArchiveAllSessionsValue,
   WorkspaceBaseline,
   WorkspaceCreateRequest,
   WorkspaceCreateValue,
@@ -194,6 +196,25 @@ export class WorkspaceController extends TypertRemoteService {
   }
 
   /**
+   * Hide every unarchived Session of one Workspace from grouping surfaces,
+   * keeping the Workspace. Refused as `workspace/sessions-active` without a
+   * write while any of them has running work.
+   * @param request - Workspace identity.
+   * @returns the complete resulting archive set and the Sessions this call archived.
+   */
+  @Remote('archiveAllSessions')
+  async archiveAllSessions(
+    request: WorkspaceArchiveAllSessionsRequest,
+  ): Promise<WorkspaceArchiveAllSessionsValue> {
+    const owner = this.ctx.get('jdcloudAuthController') as ScopeOwner | undefined
+    if (owner === undefined) return this.commands.archiveAllSessions(request)
+    const scopeKey = await owner.currentScopeKey()
+    await this.assertOwned('workspace', request.workspaceId, scopeKey)
+    const result = await this.commands.archiveAllSessions(request, sessionId => this.assertOwned('session', sessionId, scopeKey))
+    return { ...result, archivedSessionIds: await this.ownedIds('session', result.archivedSessionIds, scopeKey) }
+  }
+
+  /**
    * Surface one known unarchived Session ahead of unpinned Sessions.
    * @param request - Session identity to pin.
    * @returns the complete resulting pin set, most recently pinned first.
@@ -343,9 +364,9 @@ export class WorkspaceController extends TypertRemoteService {
   }
 
   /** Refuse resource ids outside the signed-in JDCloud account. */
-  private async assertOwned(kind: 'session' | 'workspace', id: string): Promise<void> {
+  private async assertOwned(kind: 'session' | 'workspace', id: string, scopeKey?: string): Promise<void> {
     const owner = this.ctx.get('jdcloudAuthController') as ScopeOwner | undefined
-    if (owner !== undefined && !await owner.owns(kind, id)) throw kind === 'session'
+    if (owner !== undefined && !await owner.owns(kind, id, scopeKey)) throw kind === 'session'
       ? new RemoteError('session/not-found', `session "${id}" not found`, { sessionId: id as SessionId })
       : new RemoteError('workspace/not-found', `workspace "${id}" not found`, { workspaceId: id as WorkspaceId })
   }

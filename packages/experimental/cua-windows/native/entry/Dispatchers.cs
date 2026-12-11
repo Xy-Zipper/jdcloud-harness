@@ -1,32 +1,11 @@
 // UI Automation and clipboard COM objects each stay on their owning apartment.
 using System.Collections.Concurrent;
 using System.Runtime.InteropServices;
-using System.Text.Json;
 using DeepSeek.Cua.Protocol;
 using Forms = System.Windows.Forms;
 using Timer = System.Threading.Timer;
 
 namespace DeepSeek.Cua.Windows;
-
-internal sealed record NativeConfig(int MaxRequestBytes, int MaxResponseBytes, int AxTimeoutMs,
-    double TextEventIntervalMs, int ScreenshotTimeoutMs, int TimeoutMs, int GraceMs, int PollIntervalMs, int LaunchWaitMs, int MaxClickHoldMs)
-{
-    internal static NativeConfig Parse(JsonElement value)
-    {
-        string[] fields = ["maxRequestBytes", "maxResponseBytes", "axTimeoutMs", "textEventIntervalMs", "screenshotTimeoutMs", "timeoutMs", "graceMs", "pollIntervalMs", "launchWaitMs", "maxClickHoldMs"];
-        if (value.ValueKind != JsonValueKind.Object || value.EnumerateObject().Any(item => !fields.Contains(item.Name))
-            || fields.Any(field => !value.TryGetProperty(field, out _))) throw new NativeFailure("INVALID_CONFIG", "Expected explicit native resource limits");
-        int Positive(string field)
-        {
-            if (!value.GetProperty(field).TryGetInt32(out var number) || number <= 0) throw new NativeFailure("INVALID_CONFIG", field + " must be a positive Int32");
-            return number;
-        }
-        var interval = value.GetProperty("textEventIntervalMs").GetDouble();
-        if (!double.IsFinite(interval) || interval < 0 || interval > 1000) throw new NativeFailure("INVALID_CONFIG", "Invalid text event interval");
-        return new(Positive("maxRequestBytes"), Positive("maxResponseBytes"), Positive("axTimeoutMs"), interval,
-            Positive("screenshotTimeoutMs"), Positive("timeoutMs"), Positive("graceMs"), Positive("pollIntervalMs"), Positive("launchWaitMs"), Positive("maxClickHoldMs"));
-    }
-}
 
 internal sealed class MtaDispatcher : IAsyncDisposable
 {
@@ -78,15 +57,9 @@ internal sealed class MtaDispatcher : IAsyncDisposable
 
 internal sealed class ServiceControl : Forms.Control
 {
-    internal Func<int, nint, bool>? ClipboardMessage;
     protected override Forms.CreateParams CreateParams
     {
-        get { var value = base.CreateParams; value.Parent = -3; return value; }
-    }
-    protected override void WndProc(ref Forms.Message message)
-    {
-        if (ClipboardMessage?.Invoke(message.Msg, message.WParam) == true) return;
-        base.WndProc(ref message);
+        get { var value = base.CreateParams; value.Parent = new IntPtr(-3); return value; }
     }
 }
 
@@ -162,24 +135,32 @@ internal sealed class StaDispatcher : IAsyncDisposable
     }
 }
 
-internal sealed class RequestContext(NativeConfig config, CancellationToken cancellation, MtaDispatcher mta, StaDispatcher sta)
+internal sealed class RequestContext(NativeConfig config, CancellationToken cancellation, MtaDispatcher mta, StaDispatcher sta,
+    Action<NativeFailure> reportFailure, HeldInputs heldInputs)
 {
     internal NativeConfig Config { get; } = config;
     internal CancellationToken Cancellation { get; } = cancellation;
     internal MtaDispatcher Mta { get; } = mta;
     internal StaDispatcher Sta { get; } = sta;
+    internal HeldInputs HeldInputs { get; } = heldInputs;
     internal void Check() => Cancellation.ThrowIfCancellationRequested();
 
     internal T Ax<T>(Func<T> call)
     {
         Check();
         var completed = 0;
+        NativeFailure TimedOut() => new("AX_TIMEOUT", "A Windows accessibility call did not return within its configured deadline; its outcome is unknown");
         using var timer = new Timer(_ =>
         {
-            if (Interlocked.Exchange(ref completed, 1) == 0)
-                NativeServer.Fatal("AX_TIMEOUT", "A Windows accessibility call did not return within its configured deadline");
+            if (Interlocked.CompareExchange(ref completed, 2, 0) == 0) reportFailure(TimedOut());
         }, null, Config.AxTimeoutMs, Timeout.Infinite);
-        try { var result = call(); Cancellation.ThrowIfCancellationRequested(); return result; }
-        finally { Interlocked.Exchange(ref completed, 1); }
+        try
+        {
+            var result = call();
+            if (Interlocked.CompareExchange(ref completed, 1, 0) == 2) throw TimedOut();
+            Check();
+            return result;
+        }
+        finally { Interlocked.CompareExchange(ref completed, 1, 0); }
     }
 }

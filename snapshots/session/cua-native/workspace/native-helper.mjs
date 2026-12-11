@@ -110,6 +110,7 @@ function createApplicationState(socket, record, application, captureBroker, conn
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAADElEQVQImWNgZGIGAAAOAAeCcsnOAAAAAElFTkSuQmCC'
   const scope = connectionId === 1 ? 'fixture' : `fixture-${connectionId}`
   const app = { appHandle: `${scope}-app`, pid: 9, name: 'Fixture', bundleId: 'test.fixture', running: true }
+  const identity = '/Applications/Fixture.app'
   const bounds = { x: 40, y: 60, width: 320, height: 200 }
   const window = { windowId: '7', appName: 'Fixture', title: 'CUA fixture', bounds, isOnScreen: true, onCurrentSpace: true }
   const axlessWindow = { ...window, windowId: '8', title: 'AXless canvas' }
@@ -119,7 +120,11 @@ function createApplicationState(socket, record, application, captureBroker, conn
     [application.panelVisibility === 'hidden' ? { ...panel, isOnScreen: false, cacheOnly: true } : panel])]
   const screenshotConfig = new URL('./fixture-screenshot.json', import.meta.url)
   const customScreenshot = existsSync(screenshotConfig) ? JSON.parse(readFileSync(screenshotConfig, 'utf8')) : undefined
+  const activityFile = new URL('./fixture-activity.json', import.meta.url)
+  const activity = existsSync(activityFile) ? JSON.parse(readFileSync(activityFile, 'utf8')) : undefined
+  const pendingActivity = new Set(activity ?? [])
   const snapshots = new Map()
+  const heldInputs = new Map()
   const observedWindows = new Set()
   let acquired = false
   let generation = 0
@@ -131,6 +136,12 @@ function createApplicationState(socket, record, application, captureBroker, conn
   function refuse(code, message) { throw Object.assign(new Error(message), { code }) }
   function call(requestId, method, params) {
     record('call', { requestId, method, params })
+    if (method === 'getHeldInputs') return [...heldInputs.values()]
+    if (method === 'releaseHeldInputs') {
+      const released = [...heldInputs.values()].reverse()
+      heldInputs.clear()
+      return released
+    }
     if (method === 'applicationIcons') return Object.fromEntries(params.paths.map(path => [path, `data:image/png;base64,${png}`]))
     if (method === 'openPermissionSettings') return { opened: true }
     if (method === 'permissionStatus' || method === 'requestPermission') {
@@ -138,20 +149,21 @@ function createApplicationState(socket, record, application, captureBroker, conn
       return { platform: 'darwin', ...state, helper: { pid: process.pid }, parent: { pid: process.ppid } }
     }
     if (method === 'getCapabilities') return { sessionLocked: false, permissions: { accessibility: true, screenRecording: true } }
-    if (method === 'listApps') return [{ pid: app.pid, name: app.name, bundleId: app.bundleId, isRunning: true }]
+    if (method === 'listApps') return [{ pid: app.pid, name: app.name, bundleId: app.bundleId, isRunning: true, identity }]
+    if (method === 'findApps') return [{ id: app.bundleId, displayName: app.name, identity, isRunning: true, pid: app.pid }]
     if (method === 'getApp') {
       if (params.selector === 'Denied Fixture' || params.selector === 'Revocable Fixture') {
         const denied = params.selector === 'Denied Fixture'
         return { appHandle: denied ? 'denied-app' : 'revoked-app', name: params.selector, running: true,
           authorization: { id: (denied ? 'b' : 'c').repeat(64), name: params.selector,
-            executablePath: denied ? '/fixture/denied' : '/fixture/revocable', persistable: false } }
+            executablePath: denied ? '/fixture/denied' : '/fixture/revocable' } }
       }
-      if (!['Fixture', 'test.fixture', '9'].includes(params.selector)) refuse('APP_NOT_FOUND', 'Select the running Fixture application')
+      if (!['Fixture', 'test.fixture', '9', identity].includes(params.selector)) refuse('APP_NOT_FOUND', 'Select the running Fixture application')
       acquired = true
-      return { ...app, applicationIcon: `data:image/png;base64,${png}`, authorization: {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Fixture", "executablePath": "/fixture/app", "persistable": true} }
+      return { ...app, applicationIcon: `data:image/png;base64,${png}`, authorization: {"id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "name": "Fixture", "executablePath": "/fixture/app"} }
     }
     if (!acquired || params.appHandle !== app.appHandle) refuse('APP_NOT_FOUND', 'Acquire an application in this helper first')
-    if (method === 'show') return { dispatched: true, windowId: params.windowId ?? window.windowId, foregroundChanged: false }
+    if (method === 'show') return { dispatched: false, windowId: params.windowId ?? window.windowId, foregroundChanged: false }
     if (method === 'activate') {
       const before = { frontPid: application.frontPid, focusedWindowId: window.windowId, frontWindowId: application.frontWindowId, frontWindowPid: application.frontPid }
       const activationRequested = application.frontPid !== app.pid
@@ -160,7 +172,7 @@ function createApplicationState(socket, record, application, captureBroker, conn
         application.frontWindowId = window.windowId
       }
       const after = { frontPid: application.frontPid, focusedWindowId: window.windowId, frontWindowId: application.frontWindowId, frontWindowPid: application.frontPid }
-      return { dispatched: true, foregroundChanged: before.frontPid !== after.frontPid || before.frontWindowId !== after.frontWindowId, foreground: {
+      return { dispatched: activationRequested, foregroundChanged: before.frontPid !== after.frontPid || before.frontWindowId !== after.frontWindowId, foreground: {
         requestId, targetPid: app.pid, before, after, activationRequested,
       } }
     }
@@ -249,8 +261,13 @@ function createApplicationState(socket, record, application, captureBroker, conn
       let systemPointerMoved = false
       if (method === 'mouseMove') {
         const alternate = params.elementId === '0' || (params.x >= 20 && params.x <= 40)
-        systemPointerMoved = params.useSystemPointer === true
-        if (!systemPointerMoved && !alternate && !application.hovering) refuse('HOVER_UNAVAILABLE', 'No AX alternate UI at this target. No input was sent and the pointer did not move.')
+        systemPointerMoved = params.useSystemInput === true
+        if (!systemPointerMoved && !alternate && !application.hovering) {
+          const outcome = 'No input was sent and the pointer did not move.'
+          refuse('HOVER_UNAVAILABLE', params.elementId !== undefined
+            ? `No enabled element at this target or in its ancestors offers both AXShowAlternateUI and AXShowDefaultUI. ${outcome} Use click on an available control or performAction with an action from listActions.`
+            : `Accessibility has no element at this point in window ${params.windowId}, or the point is outside every window of the app on the current Space. ${outcome} If window ${params.windowId} is on another Space, use a window on the current Space or ask the user to switch to the Space of window ${params.windowId}; otherwise use mouseMove with an elementId of an available control, or use click or drag.`)
+        }
         application.hovering = !systemPointerMoved && alternate
       }
       else if (method === 'click' && params.windowId === panel.windowId) application.panelCount++
@@ -278,9 +295,36 @@ function createApplicationState(socket, record, application, captureBroker, conn
       application.value += params.text
       return { dispatched: true }
     }
+    const busyInput = new URL('./fixture-system-input-busy', import.meta.url)
+    if (method === 'pressKey' && params.useSystemInput && existsSync(busyInput)) {
+      unlinkSync(busyInput)
+      refuse('USER_ACTIVE', 'Recent user input on this Mac. pressKey was not performed.')
+    }
+    if (method === 'sendKeyEvent' || method === 'toggleMouse') {
+      const input = method === 'sendKeyEvent'
+        ? { kind: 'key', key: params.key, appHandle: params.appHandle, mode: params.useSystemInput ? 'system' : 'application' }
+        : { kind: 'mouse', button: params.mouseButton, appHandle: params.appHandle, windowId: params.windowId, mode: params.useSystemInput ? 'system' : 'window' }
+      const id = JSON.stringify([params.appHandle, params.windowId, method, params.key ?? params.mouseButton])
+      if (params.direction === 'down') heldInputs.set(id, input)
+      else if (!heldInputs.delete(id)) refuse('INVALID_ARGUMENT', 'Input was not held by this connection')
+      return { dispatched: true }
+    }
     if (method === 'typeText') application.value += params.text
     else if (!['pressKey', 'scroll', 'drag'].includes(method)) refuse('UNSUPPORTED_OPERATION', method)
     return { dispatched: true }
   }
-  return call
+  return (requestId, method, params) => {
+    if (method === 'clearWindowActivity') {
+      pendingActivity.clear()
+      return null
+    }
+    if (method === 'takeWindowActivity') {
+      const rows = [...pendingActivity].filter(row => observedWindows.has(row.windowId) && row.windowId in params.observations)
+      for (const row of rows) pendingActivity.delete(row)
+      return rows
+    }
+    const result = call(requestId, method, params)
+    return result && params.windowId && (method === 'getState' || method === 'screenshot')
+      ? { ...result, activityObservedAt: '1' } : result
+  }
 }

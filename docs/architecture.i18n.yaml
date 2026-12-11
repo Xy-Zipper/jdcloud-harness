@@ -3,8 +3,8 @@
 # After editing either side, bring the other along and re-record with:
 #   pnpm run verify-translation-pairing --write docs/architecture.md
 /lsy-agent-architecture:
-  en: ad7f05f4724c6156
-  zh: b5f7a5ace5ba001b
+  en: 164908a23bbc771e
+  zh: c32a2d9a71efbd9b
 /lsy-agent-architecture/cordis:
   en: da5060e577578ea7
   zh: 2e77d570e32d8938
@@ -18,14 +18,14 @@
   en: b9eeb18645121a8b
   zh: 70d87a12c43e042a
 /lsy-agent-architecture/core-packages:
-  en: 20ef882e44b06a10
-  zh: c10c3934ed5570e9
+  en: 085658309003d2c0
+  zh: 75aca89669eb91ed
 /lsy-agent-architecture/events:
-  en: 0d4481070a0ba352
+  en: 8b87255d577187a5
   zh: 026be77a9f3db68e
 /lsy-agent-architecture/turn-flow:
-  en: 1d496f1893bdbb8d
-  zh: f16d162a803fc791
+  en: 6b652fe326aa22c9
+  zh: 63086cb99adb0fcc
 /lsy-agent-architecture/session-log:
   en: b3b63d8fe7cab9fe
   zh: 3703fcf30b1639d0
@@ -33,5 +33,5 @@
   en: 1d425c445bfcc931
   zh: 834d486f88e68edf
 /lsy-agent-architecture/where-new-behavior-goes:
-  en: 30be7ccf056088a9
-  zh: 092f4c570023e0c8
+  en: d74208cc254f0dc1
+  zh: 3cc1155b3dd9e1f1
