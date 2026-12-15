@@ -47,6 +47,10 @@ Knowledge search gives the model `ontology-file-path` when Ontology provides it.
 
 Published type discovery includes enabled inference rules when configured. Record `inferredTypes` carry inferred type ids and labels together with the matching rules. Each query reads a single Object Type. To check inferred membership, discover and query the relevant source types.
 
+Object discovery returns authorized procedures in `agentRules`. For `execution=runtime`, match the trigger and call `ontology_run_rule` with its id and named inputs. The server follows the published steps and returns their output. Agent-orchestrated procedures expose their steps for use with the project's read tools.
+
+For a workflow, call `ontology_list_workflows` in the selected Project and submit its published version, named inputs and business reason with `ontology_request_workflow`. The signed-in user receives a ticket for one run. An administrator reviews it in the workbench. Check `ontology_get_workflow_request` with that ticket id. An approved ticket can still have a queued, failed or unconfirmed run. Only `run.status` equal to `succeeded` indicates completion. Published read-only Skills have no workflow tools.
+
 The Runtime determines visible object fields and rows for the calling account. Object summaries and details use `null` for a hidden `primaryKey`. Use a list query to read accessible rows without a visible key. Masked field values can be presented in answers. Filtering by an original value requires access to that value.
 
 Record queries, lookups and traversals preserve the Runtime's optional `permissionNotice` in the tool result. It describes restricted rows and field values without returning hidden fields or row predicates.
@@ -128,7 +132,7 @@ The model sees the generated [published-data and draft-modeling schemas](../../.
 
 #### Token effect
 
-Thirteen fixed schemas are sent on each request while visible. The optional Skill registry advertises one modeling skill and loads its instruction body only when invoked.
+The signed-in suite adds three workflow schemas to the published-data and modeling tools. The optional Skill registry advertises one modeling skill and loads its instruction body only when invoked.
 
 #### KV Cache effect
 

@@ -10,7 +10,7 @@ import { NS } from './locales.ts'
 import css from './permission-turn.module.css'
 
 const key = 'ontology-permission-notices'
-const readTools = new Set(['ontology_query_objects', 'ontology_get_object', 'ontology_traverse_link'])
+const readTools = new Set(['ontology_query_objects', 'ontology_get_object', 'ontology_traverse_link', 'ontology_run_rule'])
 
 interface PermissionTurn {
   readonly turn: number
@@ -31,7 +31,7 @@ const definition: ConversationNodeDefinition<PermissionTurn> = {
     if (event.type === 'tool/call' && readTools.has(event.data.name)) return { id: String(event.data.turn), role: 'update' }
     if (event.type === 'tool/result' && isAppendSurfaceEvent(event) && event.data.message.isError !== true) {
       const block = event.data.message.content[0]
-      if (block?.type === 'text' && block.text.includes('"permissionNotice":')) return { id: String(event.data.turn), role: 'update' }
+      if (block?.type === 'text' && /"permissionNotices?":/.test(block.text)) return { id: String(event.data.turn), role: 'update' }
     }
     return null
   },
@@ -52,10 +52,14 @@ const definition: ConversationNodeDefinition<PermissionTurn> = {
       // A malformed historical result has no reliable permission notice.
       return state
     }
-    const notice = typeof result === 'object' && result !== null ? readOntologyPermissionNotice(Reflect.get(result, 'permissionNotice')) : undefined
-    if (notice === undefined || state.notices.some(item =>
-      item.projectId === notice.projectId && item.objectId === notice.objectId)) return state
-    return { ...state, notices: [...state.notices, notice] }
+    if (typeof result !== 'object' || result === null) return state
+    const multiple: unknown = Reflect.get(result, 'permissionNotices')
+    const notices = [...state.notices]
+    for (const raw of Array.isArray(multiple) ? multiple : [Reflect.get(result, 'permissionNotice')]) {
+      const notice = readOntologyPermissionNotice(raw)
+      if (notice && !notices.some(item => item.projectId === notice.projectId && item.objectId === notice.objectId)) notices.push(notice)
+    }
+    return notices.length === state.notices.length ? state : { ...state, notices }
   },
   buildLocationData({ state }, scope, previous) {
     if (scope !== 'turn' || state === undefined || state.notices.length === 0) return null

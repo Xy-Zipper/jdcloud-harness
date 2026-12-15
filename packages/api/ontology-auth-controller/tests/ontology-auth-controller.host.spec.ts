@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Context } from '@deepseek-ai/cordis'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { createSystemMessage, createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm'
+import { createSystemMessage, createUserMessage, type ImageBlock, type UserMessage } from '@deepseek-ai/dsh-llm'
 import { Session, type SessionId } from '@deepseek-ai/dsh-session'
 import { BrowserSessionService } from '../../../client/connection/src/browser-session.ts'
 import { credentialKey } from '../../../credentials/credentials/src/index.ts'
@@ -355,6 +355,9 @@ describe('Ontology authentication controller', () => {
     expect(projectOwner).not.toBe(owner)
     await expect(browserSession.run(request, () => ctx.ontologyAuthController.owns('session', 'unbound-chat'))).resolves.toBe(false)
     expect(await browserSession.run(request, () => ctx.ontologyAuthController.currentModelingContext())).toBeUndefined()
+    await expect(browserSession.run(request, () => ctx.ontologyAuthController.requestAuthenticated({
+      method: 'GET', path: '/api/runtime/projects/other/workflows',
+    }, AbortSignal.timeout(1_000)))).rejects.toMatchObject({ code: 'workflow_not_found', status: 404 })
     server.expireAccessToken(transfer.accessToken)
     await expect(browserSession.run(request, () => ctx.ontologyAuthController.status())).resolves.toMatchObject({ context })
     await expect(browserSession.run(request, () => ctx.ontologyAuthController.importSession({
@@ -414,9 +417,20 @@ describe('Ontology authentication controller', () => {
     const controller = ctx.ontologyAuthController
     const sessionId = 'chat-data' as SessionId
     const session = Session.create(sessionId)
+    const targetQuestion = '查询户主甲的记录'
+    const attachment: ImageBlock['attachment'] = {
+      attachmentId: `sha256:${'a'.repeat(64)}` as ImageBlock['attachment']['attachmentId'],
+      name: 'prior-image.png', mediaType: 'image/png', bytes: 1, width: 1, height: 1,
+    }
     session.append('system/message', { turn: 1, step: 1, message: createSystemMessage('System instructions') }, { surfaceOp: 'append' })
-    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: 'Prior authorized business data' }] }),
-      { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({
+      source: { kind: 'user' },
+      content: [{ type: 'text', text: targetQuestion }, { type: 'image', attachment }],
+    }), { surfaceOp: 'append' })
+    session.append('user/message', createUserMessage({
+      source: { kind: 'ontology-project', form: 'notice', summary: 'Prior authorized business data' },
+      content: [{ type: 'text', text: 'Prior authorized business data' }],
+    }), { surfaceOp: 'append' })
     const maintenance = async (job: (signal: AbortSignal) => Promise<void>) => job(AbortSignal.timeout(1000))
     const agent = { id: sessionId, session, cancel: vi.fn(), runMaintenance: maintenance, whenIdle: () => Promise.resolve() }
     ctx.provide('agents', { currentInitiator: () => agent, get: () => agent } as never)
@@ -432,6 +446,8 @@ describe('Ontology authentication controller', () => {
     await expect(admit(sessionId)).resolves.toBeUndefined()
     server.setAuthorizationVersion('2')
     await expect(admit(sessionId)).resolves.toBeUndefined()
+    expect(JSON.stringify(session.deriveMessages())).toContain(targetQuestion)
+    expect(JSON.stringify(session.deriveMessages())).not.toContain(attachment.name)
     expect(JSON.stringify(session.deriveMessages())).not.toContain('Prior authorized business data')
     expect(JSON.stringify(session.deriveMessages())).toContain('System instructions')
     expect(JSON.stringify(session.snapshotEvents())).toContain('Prior authorized business data')
@@ -439,6 +455,16 @@ describe('Ontology authentication controller', () => {
     const checkpoint = session.seq
     await expect(admit(sessionId)).resolves.toBeUndefined()
     expect(session.seq).toBe(checkpoint)
+
+    const followUp = '重新查一下创建人是谁'
+    session.append('user/message', createUserMessage({ source: { kind: 'user' }, content: [{ type: 'text', text: followUp }] }),
+      { surfaceOp: 'append' })
+    server.setAuthorizationVersion('3')
+    await expect(admit(sessionId)).resolves.toBeUndefined()
+    const refreshed = JSON.stringify(session.deriveMessages())
+    expect(refreshed).toContain(followUp)
+    expect(refreshed.split(targetQuestion)).toHaveLength(2)
+    expect(refreshed).not.toContain('Prior authorized business data')
   })
 
   it('keeps a creation with its original Project if the browser switches before ownership is saved', async () => {

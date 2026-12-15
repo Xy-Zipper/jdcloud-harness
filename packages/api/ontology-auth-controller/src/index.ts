@@ -670,10 +670,15 @@ export class OntologyAuthController extends TypertRemoteService {
    * @returns Untrusted JSON for the owning consumer to validate at the wire boundary.
    */
   async requestAuthenticated(request: OntologyAuthenticatedRequest, signal: AbortSignal): Promise<unknown> {
-    const structuredData = /^\/api\/runtime\/(?:projects\/[^/]+\/(?:manifest|objects|links|actions)(?:\/|$)|action-invocations\/)/
+    const structuredData = /^\/api\/runtime\/(?:projects\/[^/]+\/(?:manifest|objects|links|actions|rules)(?:\/|$)|action-invocations\/)/
       .test(request.path)
-    return this.withRuntimeToken(signal, (token, _project, operationSignal) =>
-      this.client().requestAuthenticated(token, request, operationSignal), this.requestTimeoutMs, structuredData)
+    const workflow = /^\/api\/runtime\/projects\/([^/]+)\/(?:workflows|workflow-requests)(?:\/|$)/u.exec(request.path)
+    return this.withRuntimeToken(signal, (token, selected, operationSignal) => {
+      if (workflow && selected !== undefined && workflow[1] !== encodeURIComponent(selected)) {
+        throw new OntologyApiError(404, 'workflow_not_found', null, '工作流不属于当前项目。')
+      }
+      return this.client().requestAuthenticated(token, request, operationSignal)
+    }, this.requestTimeoutMs, structuredData || workflow !== null)
   }
 
   /**

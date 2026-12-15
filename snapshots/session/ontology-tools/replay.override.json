@@ -325,6 +325,126 @@
       {
         "type": "block-start",
         "index": 0,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 0,
+        "id": "call_ontology_list_workflows",
+        "name": "ontology_list_workflows",
+        "argumentsDelta": "{\"project_id\":\"project-sales\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "tool-call",
+          "id": "call_ontology_list_workflows",
+          "name": "ontology_list_workflows",
+          "arguments": "{\"project_id\":\"project-sales\"}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 10,
+          "outputTokens": 5
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "tool-calls"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 0,
+        "id": "call_ontology_request_workflow",
+        "name": "ontology_request_workflow",
+        "argumentsDelta": "{\"project_id\":\"project-sales\",\"workflow_id\":\"notify\",\"version\":1,\"inputs\":{\"area\":\"East\"},\"reason\":\"Review missing records\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "tool-call",
+          "id": "call_ontology_request_workflow",
+          "name": "ontology_request_workflow",
+          "arguments": "{\"project_id\":\"project-sales\",\"workflow_id\":\"notify\",\"version\":1,\"inputs\":{\"area\":\"East\"},\"reason\":\"Review missing records\"}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 10,
+          "outputTokens": 5
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "tool-calls"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
+        "blockType": "tool-call"
+      },
+      {
+        "type": "tool-call-delta",
+        "index": 0,
+        "id": "call_ontology_get_workflow_request",
+        "name": "ontology_get_workflow_request",
+        "argumentsDelta": "{\"project_id\":\"project-sales\",\"request_id\":\"wfrequest_demo\"}"
+      },
+      {
+        "type": "block-end",
+        "index": 0,
+        "block": {
+          "type": "tool-call",
+          "id": "call_ontology_get_workflow_request",
+          "name": "ontology_get_workflow_request",
+          "arguments": "{\"project_id\":\"project-sales\",\"request_id\":\"wfrequest_demo\"}"
+        }
+      },
+      {
+        "type": "usage",
+        "usage": {
+          "inputTokens": 10,
+          "outputTokens": 5
+        }
+      },
+      {
+        "type": "finish",
+        "reason": {
+          "kind": "tool-calls"
+        }
+      }
+    ]
+  },
+  {
+    "kind": "chunks",
+    "chunks": [
+      {
+        "type": "block-start",
+        "index": 0,
         "blockType": "text"
       },
       {

@@ -105,17 +105,22 @@ export function readProjects(value: unknown): { readonly projects: readonly Onto
 /**
  * Parse the published Object summary list.
  * @param value Untrusted Ontology Runtime response.
- * @returns Validated Object summaries and published inference rules.
+ * @returns Validated Object summaries, inference rules, and published query procedures.
  */
 export function readObjects(value: unknown): {
   readonly objects: readonly OntologyObjectSummary[]
   readonly rules?: readonly OntologyRuleSummary[]
+  readonly agentRules?: readonly Readonly<Record<string, JsonValue>>[]
 } {
   const record = requireRecord(value, 'Ontology Object list')
   const rules = record['rules']
+  const agentRules = record['agentRules']
   return {
     objects: requireArray(record['objects'], 'Ontology Objects').map(readObjectSummary),
     ...(rules === undefined ? {} : { rules: requireArray(rules, 'Ontology rules').map(readRuleSummary) }),
+    ...(agentRules === undefined ? {} : {
+      agentRules: requireArray(agentRules, 'Ontology Agent query rules').map(rule => requireJsonRecord(rule, 'Ontology Agent query rule')),
+    }),
   }
 }
 
@@ -389,6 +394,65 @@ function readObjectRecord(value: unknown): OntologyObjectRecord {
       }),
     }),
   }
+}
+
+/**
+ * Project only the inputs a signed-in caller can supply.
+ * @param value - Workflow discovery response.
+ * @returns Validated names, versions, and input declarations.
+ */
+export function readWorkflows(value: unknown): JsonValue {
+  const items = requireArray(requireRecord(value, 'workflows').items, 'items').map((entry) => {
+    const item = requireRecord(entry, 'workflow')
+    const inputs = requireArray(item.inputs, 'inputs').map((raw) => {
+      const input = requireRecord(raw, 'input')
+      const type = requireString(input.type, 'type')
+      if (!['string', 'number', 'boolean'].includes(type)) throw new Error('Invalid workflow input type')
+      return {
+        key: requireId(input.key, 'key'), label: requireString(input.label, 'label'), type,
+        required: requireBoolean(input.required, 'required'),
+        ...(input.default === undefined ? {} : { default: requireJson(input.default, 'default') }),
+      }
+    })
+    return {
+      id: requireId(item.id, 'workflow id'), name: requireString(item.name, 'workflow name'),
+      version: requireNonNegativeInteger(item.version, 'version', 1), inputs,
+    }
+  })
+  return requireJson({ items }, 'workflows')
+}
+
+/**
+ * Keep the decision separate from the optional execution result.
+ * @param value - Submission or receipt response.
+ * @param expected - Requested ticket id for a receipt read.
+ * @returns A ticket and, when available, its authorized result.
+ */
+export function readWorkflowTicket(value: unknown, expected?: string): JsonValue {
+  const ticket = requireRecord(value, 'workflow ticket')
+  const id = requireId(ticket.id, 'request id')
+  const status = requireString(ticket.status, 'decision')
+  if (!['pending', 'approved', 'rejected', 'expired'].includes(status)) throw new Error('Invalid workflow decision')
+  if (expected === undefined) return { id, status }
+  if (id !== expected) throw new Error('Workflow ticket does not match the request')
+  const result: Record<string, JsonValue> = {
+    id, status, workflowId: requireId(ticket.workflowId, 'workflow id'),
+    version: requireNonNegativeInteger(ticket.version, 'version', 1),
+  }
+  if (ticket.comment !== undefined) result.comment = requireString(ticket.comment, 'comment')
+  if (ticket.run !== undefined) {
+    const run = requireRecord(ticket.run, 'run')
+    const state = requireString(run.status, 'run status')
+    if (status !== 'approved' || !['queued', 'running', 'confirming', 'cancelled', 'succeeded', 'failed', 'uncertain'].includes(state)) {
+      throw new Error('Invalid workflow run status')
+    }
+    result.run = requireJson({
+      id: requireId(run.id, 'run id'), status: state,
+      ...(state === 'succeeded' && run.result !== undefined ? { result: run.result } : {}),
+      ...(run.error ? { error: requireString(run.error, 'run error') } : {}),
+    }, 'run')
+  }
+  return result
 }
 
 function requireRecord(value: unknown, name: string): Record<string, unknown> {

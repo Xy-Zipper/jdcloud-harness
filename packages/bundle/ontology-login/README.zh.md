@@ -55,15 +55,15 @@ ONTOLOGY_REQUEST_TIMEOUT_MS=15000
 
 在已发布 Skill 中，「下载 Session 日志」会保存包含 `conversation.md` 的 ZIP。「复制会话为 Markdown」会复制同一份对话。当前 SK Key 可导出其所属会话中的用户消息、助手回复和附件名称。
 
-已发布 Skill 可查询所属项目的对象和关系。每把密钥使用各自保存的部门、角色和用户。Token 中转与独立账号密码登录沿用访客自己的权限。会话归已验证的接入凭证，当前授权版本决定后续查询可用的历史和数据。
+已发布 Skill 可查询所属项目的对象和关系。每把密钥使用各自保存的部门、角色和用户。Token 中转与独立账号密码登录沿用访客自己的权限。会话归已验证的接入凭证所有。
 
 账号密码登录和 Token 中转都通过 Skill 专用的 HttpOnly Cookie 恢复有效登录。重新打开入口或成功提交问题时续期 7 天。后台权限检查只验证当前会话。
 
-数据权限变更后，只要接入凭证仍获授权，就可在当前 Skill 会话继续提问。模型按新权限查询。服务端仅提供当前权限范围的历史记录和导出文件。
+数据权限变更后，仍获授权的接入凭证可以查看和导出已保存的对话。再次提问时按当前权限查询，模型上下文清除旧查询结果。服务端按当前权限范围提供生成的文件。
 
 在已发布的浏览器对话中，可以让 Skill 导出 Excel、Word、PDF、PowerPoint，以及 CSV、Markdown、JSON 等文本文件。已有的二进制内容也能按原扩展名保存。`save_skill_excel` 用表格行生成工作簿，`save_skill_file` 保存文本和二进制内容，也能用结构化文字生成 Word、PDF 和 PowerPoint。文件保存到当前凭证的工作区，并在回复下方显示卡片。点击卡片预览浏览器支持的格式，右键下载原文件。导出沿用查询结果中的值和脱敏结果。发布页面隐藏终端和创建插件入口。
 
-打开原文时，Harness 在该访客会话的成功检索结果中解析引用。Ontology 校验当前发布版本、嵌入网站和入库文档映射后返回文件。
+已选知识库的 Skill 对话收到新文字问题时，Harness 按该 Skill 的授权范围检索 RAGFlow。模型同时收到原文片段和项目查询结果。答复下方显示排序第一的原文摘录，可打开查看完整片段列表。知识检索失败时仍可依据其他可用数据作答。打开原文时，服务端按当前发布版本和入库文档映射校验保存的引用。
 
 Ontology 内嵌助手显示当前账号在所选 Project 下的工作区文件夹和对话。用同一账号独立打开 Harness，可查看未绑定 Project 的账号历史。
 
@@ -73,7 +73,7 @@ Ontology 内嵌助手显示当前账号在所选 Project 下的工作区文件�
 
 Go 文件助手调用 `POST /api/internal/file-assistant/answer`，携带 `Authorization: Bearer <FILE_ASSISTANT_SERVICE_TOKEN>` 和 JSON 请求体 `{"question":"…","sources":[{"id":"S1","fileName":"…","text":"…"}]}`。两个服务端设置相同的私有令牌。Go 负责文件访问授权，在 512 KiB 以内发送至多八个片段。响应包含 `answer` 和来自本次请求的唯一 `sourceIds`。空数组表示资料不足。未配置服务令牌时返回 503，令牌错误时返回 401，模型失败或引用无效时返回 502。
 
-原生会话使用知识检索工具核实的来源渲染段落引用。已发布 Skill 的 API 对话由 Go 发送 `inlineCitations: true` 和 `R-0123456789` 形式的片段 ID。JSON 和 NDJSON 使用相同的生成指令与引用规则。
+原生会话使用已验证的检索来源渲染段落引用。已发布 Skill 的 API 对话由 Go 发送 `inlineCitations: true` 和 `R-0123456789` 形式的片段 ID。JSON 和 NDJSON 使用相同的生成指令与引用规则。
 
 传入非空片段组时，使用 `task: "qa"` 生成 `questions`，或使用 `task: "extract"` 抽取 `entities` 和 `relations`。请求包含 `task` 和 `sources`。每条结果携带当前批次的 `sourceIds`，关系两端引用同一响应中的实体名称。
 

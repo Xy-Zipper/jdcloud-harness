@@ -29,6 +29,16 @@ export function apply(ctx) {
   ctx.provide('ontologyAuthController', {
     currentModelingContext: () => Promise.resolve(undefined),
     requestAuthenticated(request) {
+      if (request.method === 'GET' && request.path === '/api/runtime/projects/project-sales/workflows') {
+        return Promise.resolve({ items: [{ id: 'notify', name: 'Review', version: 1, inputs: [{ key: 'area', label: 'Area', type: 'string', required: true }] }] })
+      }
+      if (request.method === 'POST' && request.path === '/api/runtime/projects/project-sales/workflows/notify/requests'
+        && request.body.inputs.area === 'East' && request.body.version === 1 && request.body.idempotencyKey) {
+        return Promise.resolve({ id: 'wfrequest_demo', status: 'pending' })
+      }
+      if (request.method === 'GET' && request.path === '/api/runtime/projects/project-sales/workflow-requests/wfrequest_demo') {
+        return Promise.resolve({ id: 'wfrequest_demo', status: 'approved', workflowId: 'notify', version: 1, run: { id: 'run_demo', status: 'queued' } })
+      }
       if (request.path === '/api/runtime/projects/project-sales/data-sources/inspect') {
         const resource = { ref: 'orders', label: 'Orders', kind: 'collection', description: '销售订单表' }
         if (request.body.resourceRef === resource.ref) {

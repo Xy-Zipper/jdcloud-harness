@@ -49,7 +49,7 @@ The publication panel requires an SK Key to open the native Harness application 
 
 A visitor can open a cited original from the retrieval panel or an inline document link in their conversation. The link can use a file name that uniquely matches the recorded results or the exact Ontology project path.
 
-The original preview opens directly at the citation's recorded PDF page or the page stored on the referenced RAGFlow document. For older slices, the client uses the slice's position to guide a text search in the original. Local Chinese OCR checks rendered candidate pages when the PDF text layer cannot supply a match. Confirmed matches appear in the result card and preview and are reused for the same passage when reopened in the current browser tab. The button in the preview footer opens the full PDF at the citation page in a new tab.
+Published Skill replies display an excerpt from the current turn's automatic retrieval as compact Markdown. Its fragment button opens all retrieved excerpts, including their original-file previews. The preview opens directly at the citation's recorded PDF page or the page stored on the referenced RAGFlow document. For older slices, the client uses the slice's position to guide a text search in the original. Local Chinese OCR checks rendered candidate pages when the PDF text layer cannot supply a match. Confirmed matches appear in the result card and preview and are reused for the same passage when reopened in the current browser tab. The button in the preview footer opens the full PDF at the citation page in a new tab.
 
 -----
 

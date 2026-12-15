@@ -9,8 +9,8 @@
   en: 6cc2cd9ced70bb09
   zh: 1c0e6cb4ba2ed637
 /tool-schema-catalog/tool-package-map:
-  en: ac6861649d41b062
-  zh: 7f7f0d90befbba5d
+  en: 31d404644660ca12
+  zh: c796baa56796aa35
 /tool-schema-catalog/deepseek-ai-dsh-tool-ontology:
   en: eb2348686c8fa737
   zh: eb2348686c8fa737
@@ -32,6 +32,9 @@
 /tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-get-object:
   en: 0f98a20eb303f73c
   zh: 0f98a20eb303f73c
+/tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-get-workflow-request:
+  en: ae181ac9fd55c3ef
+  zh: 95a7e762989efd58
 /tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-inspect-data-source:
   en: fc5d1a2250d4ee60
   zh: fc5d1a2250d4ee60
@@ -41,12 +44,21 @@
 /tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-list-projects:
   en: 26a42eb46272a7d4
   zh: 26a42eb46272a7d4
+/tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-list-workflows:
+  en: 78c3c67f912d1455
+  zh: c28f6a020a61cb2d
 /tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-prepare-action:
   en: 26abc170c414a860
   zh: 26abc170c414a860
 /tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-query-objects:
   en: e8efe1f205fd5791
   zh: e8efe1f205fd5791
+/tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-request-workflow:
+  en: 6b5d2491e223dc18
+  zh: d49cee89994a1b76
+/tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-run-rule:
+  en: d78f40118ab0cf3f
+  zh: 30aa122e69518b27
 /tool-schema-catalog/deepseek-ai-dsh-tool-ontology/ontology-search-knowledge:
   en: 4561fea48c79e0a3
   zh: 450f16d4d61a28c0

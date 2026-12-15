@@ -12,6 +12,18 @@ type Localized = PropsLocale<'ontology.login'>
 type PreviewLocation = { readonly locatePage?: PdfExcerptLocator | undefined }
 const rememberedPagesKey = 'dsh.ontology.citation-pages.v1'
 
+/** Render indexed excerpts as compact Markdown.
+ * @param props - The excerpt and its localized Markdown controls.
+ * @returns The formatted excerpt.
+ */
+export function KnowledgeExcerpt({ text, t }: Localized & { text: string }) {
+  const labels = useMemo<MarkdownLabels>(() => ({
+    code: { copyLabel: t('knowledgeCopyValue'), copiedLabel: t('knowledgeCopied') },
+    footnotes: t('knowledgeFootnotes'),
+  }), [t])
+  return <MarkdownText text={text} labels={labels} variant="compact" omitHtml />
+}
+
 /** Sources are ordered by their first citation, and index selects one of them. */
 export interface KnowledgeSelection {
   readonly sources: readonly OntologyKnowledgeSource[]
@@ -91,10 +103,6 @@ export function KnowledgeResults({ selection, revision = 0, visible = true, loca
     if (preview !== undefined) setLocated({ ...preview, page })
   }, [preview])
   const results = useRef<HTMLElement>(null)
-  const labels = useMemo<MarkdownLabels>(() => ({
-    code: { copyLabel: t('knowledgeCopyValue'), copiedLabel: t('knowledgeCopied') },
-    footnotes: t('knowledgeFootnotes'),
-  }), [t])
   useLayoutEffect(() => {
     const panel = results.current
     if (panel === null || !visible) return
@@ -114,7 +122,7 @@ export function KnowledgeResults({ selection, revision = 0, visible = true, loca
       {selection.sources.map((source, index) => {
         const page = located?.source === source && located.answerText === selection.answerText ? located.page : source.page
         return <KnowledgeResult key={source.citationId} source={source} index={index} selected={index === selected} page={page}
-          labels={labels} select={() => { setLocalSelection({ index, revision }) }} open={() => {
+          select={() => { setLocalSelection({ index, revision }) }} open={() => {
             setLocalSelection({ index, revision })
             setPreview({ source, page, answerText: selection.answerText })
           }} t={t} />
@@ -127,12 +135,11 @@ export function KnowledgeResults({ selection, revision = 0, visible = true, loca
   )
 }
 
-function KnowledgeResult({ source, index, selected, page, labels, select, open, t }: Localized & {
+function KnowledgeResult({ source, index, selected, page, select, open, t }: Localized & {
   source: OntologyKnowledgeSource
   index: number
   selected: boolean
   page: number | undefined
-  labels: MarkdownLabels
   select: () => void
   open: () => void
 }) {
@@ -170,7 +177,7 @@ function KnowledgeResult({ source, index, selected, page, labels, select, open, 
       <h3 className={css.fileName}>{source.fileName}</h3>
       <div id={excerptId} ref={excerpt} className={css.quote} data-clipped={!expanded && clipped || undefined}
         data-collapsed={!expanded || undefined}>
-        <MarkdownText text={source.text} labels={labels} variant="compact" omitHtml />
+        <KnowledgeExcerpt text={source.text} t={t} />
         {empty && <p className={css.emptyQuote}>{t('knowledgeExcerptEmpty')}</p>}
       </div>
       {(clipped || expanded) && <Button size="sm" className={css.expand} aria-controls={excerptId}

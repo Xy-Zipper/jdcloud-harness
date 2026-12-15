@@ -55,15 +55,15 @@ The published Skill iframe serves the standard Harness application with a native
 
 In the published Skill, **Download session log** saves a ZIP containing `conversation.md`. **Copy Session as Markdown** copies the same transcript. The export is available for conversations owned by the active SK Key and contains user messages, replies, and attachment names.
 
-Published Skills can query Objects and Links from their bound Project. Each key uses its saved combination of departments, roles, and users. Token handoff and standalone password sign-in use the visitor's own permissions. The verified entry owns the conversations. Its current authorization version controls the history and data available to a new query.
+Published Skills can query Objects and Links from their bound Project. Each key uses its saved combination of departments, roles, and users. Token handoff and standalone password sign-in use the visitor's own permissions. The verified entry owns the conversations.
 
 Password sign-in and token handoff restore an active login through a Skill-specific HttpOnly cookie. Opening the login or admitting a prompt renews its seven-day window. Background permission checks only validate the current session.
 
-When data permissions change, an authorized browser credential keeps its active Session. Subsequent answers use the current permission scope. Earlier results stay out of model context, and the Host only serves history pages and generated files for the current scope.
+When data permissions change, the authorized entry can still view and export its saved conversation. The next prompt uses current data permissions. The model context drops earlier results, and generated files are served for the current permission scope.
 
 In the published browser conversation, request Excel, Word, PDF, PowerPoint, or a text file such as CSV, Markdown and JSON. The Skill can also save existing binary content with its original extension. `save_skill_excel` creates a workbook from rows. `save_skill_file` saves text or binary contents and builds structured Word, PDF and PowerPoint documents. Each file is saved in the credential's workspace and appears under the reply. Click its card to preview formats supported by the browser, or right-click the card to download the original. Exports retain the values and masking returned by queries. The terminal and Creator entry points are hidden on published Skill pages.
 
-Opening an original resolves the citation against successful knowledge tool results in the requesting visitor's Session. Ontology checks the active release, embedding website, and indexed document mapping before returning the file.
+For every new text question in a published Skill conversation with selected knowledge bases, Harness searches RAGFlow using that Skill's authorized scope. Hits inform the model alongside project queries. The reply shows the top verbatim excerpt and a control for opening the full list of excerpts. A search failure still allows a reply from other available data. Opening an original checks the saved citation against the current release and indexed document mapping.
 
 The assistant embedded in Ontology displays the signed-in account's Workspace folders and conversations for the selected Project. Opening Harness directly with the same account shows account-level history created without a Project.
 
@@ -73,7 +73,7 @@ The external Runtime API validates the Go Runtime Access Token and `X-Project-Id
 
 The Go file assistant calls `POST /api/internal/file-assistant/answer` with `Authorization: Bearer <FILE_ASSISTANT_SERVICE_TOKEN>` and JSON `{"question":"…","sources":[{"id":"S1","fileName":"…","text":"…"}]}`. Set the same private service token on both servers. Go authorizes file access and sends up to eight excerpts within a 512 KiB request. The response contains `answer` and unique `sourceIds` from this request. An empty list signals insufficient evidence. A missing service token returns 503, an incorrect token returns 401, and a model failure or invalid citation returns 502.
 
-The native conversation renders inline citations from its verified knowledge tool results. For published Skill API calls Go sends `inlineCitations: true` with source IDs such as `R-0123456789`. JSON and NDJSON use the same prompt and citation rules.
+The native conversation renders inline citations from verified retrievals. For published Skill API calls Go sends `inlineCitations: true` with source IDs such as `R-0123456789`. JSON and NDJSON use the same prompt and citation rules.
 
 For a nonempty batch of excerpts, send `task: "qa"` to generate `questions` or `task: "extract"` to extract `entities` and `relations`. These requests contain `task` and `sources`. Every returned row carries `sourceIds` from the supplied batch. Relation endpoints are named entities in the same response.
 

@@ -11,10 +11,14 @@ import { SessionId, type SessionEvent, type SessionSeq } from '@deepseek-ai/dsh-
 import { formatSessionMarkdown, sessionLogZipFilename } from '@deepseek-ai/dsh-session-log-export'
 import { strToU8, zipSync } from 'fflate'
 import type { AgentHandle, AgentSetup } from '@deepseek-ai/dsh-agent'
-import { HarnessError } from '@deepseek-ai/dsh-llm'
+import { createUserMessage, HarnessError } from '@deepseek-ai/dsh-llm'
 import type { Workspace } from '@deepseek-ai/dsh-workspace/types'
 import type {} from '@deepseek-ai/dsh-session-query'
-import { ONTOLOGY_KNOWLEDGE_TOOL, readOntologyKnowledgeSources, type OntologyRuntimeIdentity, type OntologySkillCredential } from '@deepseek-ai/dsh-api-ontology-auth-controller/types'
+import {
+  ONTOLOGY_KNOWLEDGE_QUESTION_LIMIT, ONTOLOGY_KNOWLEDGE_TOOL, ontologyKnowledgeNotice,
+  readOntologyKnowledgeContext, readOntologyKnowledgeSources,
+  type OntologyKnowledgeSource, type OntologyRuntimeIdentity, type OntologySkillCredential,
+} from '@deepseek-ai/dsh-api-ontology-auth-controller/types'
 import { resetOntologyObjectHistory } from '@deepseek-ai/dsh-api-ontology-auth-controller'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller'
 import type {} from '@deepseek-ai/dsh-api-remote-access'
@@ -72,7 +76,7 @@ interface ConversationOwner {
   readonly visits: Set<Visit>
   readonly sessions: Set<SessionId>
   readonly handles: Map<SessionId, AgentHandle>
-  readonly historyStarts: Map<SessionId, SessionSeq>
+  readonly permissionChangeSeqs: Map<SessionId, SessionSeq>
   readonly accessScope: string
   workspace?: Workspace
   loading?: Promise<void>
@@ -118,8 +122,8 @@ function previousVisitScope(role: Role, keyId: string | undefined): string {
   return workspaceScope([role.id, role.projectId, keyId ?? 'login', role.version, role.identity.userId, role.identity.authorizationVersion])
 }
 
-/** Restore the exact old-history cut from the recorded replacement on reopening. */
-function historyStart(events: readonly SessionEvent[]): SessionSeq | undefined {
+/** Recover the last permission change for live output and citation source reads. */
+function lastPermissionChange(events: readonly SessionEvent[]): SessionSeq | undefined {
   return events.findLast(event => event.type === 'user/message' && event.surfaceOp !== 'append'
     && event.data.source.kind === 'ontology-project' && event.data.source.form === 'notice')?.seq
 }
@@ -133,30 +137,6 @@ function requestSession(payload: unknown): SessionId | undefined {
   if ('sessionId' in request && typeof request.sessionId === 'string') return SessionId(request.sessionId)
   if (!('address' in request) || typeof request.address !== 'object' || request.address === null) return undefined
   return 'sessionId' in request.address && typeof request.address.sessionId === 'string' ? SessionId(request.address.sessionId) : undefined
-}
-
-/** Omit revoked messages while keeping the contiguous event positions expected by the Session client. */
-function hideHistoryFrame(frame: unknown, cut: SessionSeq | undefined): unknown {
-  if (cut === undefined || typeof frame !== 'object' || frame === null) return frame
-  if ('event' in frame && typeof frame.event === 'object' && frame.event !== null
-    && 'seq' in frame.event && typeof frame.event.seq === 'number' && frame.event.seq <= cut) {
-    const { seq } = frame.event
-    const time = 'time' in frame.event ? frame.event.time : 0
-    return { type: 'event', event: { type: 'ontology/history-unavailable', ignorable: true, seq, time, data: {} } }
-  }
-  if ('records' in frame && Array.isArray(frame.records)) {
-    const { assistantStream, ...remaining } = 'assistantStream' in frame ? frame : { ...frame, assistantStream: undefined }
-    const baseline = typeof assistantStream === 'object' && assistantStream !== null && 'activeAttempt' in assistantStream
-      && typeof assistantStream.activeAttempt === 'object' && assistantStream.activeAttempt !== null
-      && 'startedAfterSeq' in assistantStream.activeAttempt && Number(assistantStream.activeAttempt.startedAfterSeq) < cut
-      ? { revision: 'revision' in assistantStream ? assistantStream.revision : 0 } : assistantStream
-    return {
-      ...remaining,
-      records: frame.records.map(record => hideHistoryFrame(record, cut)),
-      ...(baseline === undefined ? {} : { assistantStream: baseline }),
-    }
-  }
-  return frame
 }
 
 /** The document navigation is the only place we take the parent origin. Subrequests use the saved origin. */
@@ -208,10 +188,14 @@ function ancestors(sites: string[], origin: string): string {
   }).join(' ')
 }
 
-/** Accept a source only from a successful knowledge search recorded by the current Session. */
+/** Resolve citations from the current Session's authorized retrievals, including manual searches in older turns. */
 function findVisitorCitation(events: readonly SessionEvent[], citationId: string, cut?: SessionSeq) {
   for (let index = events.length - 1; index > (cut ?? -1); index--) {
     const event = events[index]
+    if (event?.type === 'user/message' && event.surfaceOp === 'append') {
+      const source = readOntologyKnowledgeContext(event.data)?.find(value => value.citationId === citationId)
+      if (source !== undefined) return source
+    }
     if (event?.type !== 'tool/result' || event.data.message.isError === true
       || typeof event.data.meta !== 'object' || event.data.meta === null || !('knowledgeSources' in event.data.meta)) continue
     const source = readOntologyKnowledgeSources(event.data.meta.knowledgeSources)?.find(value => value.citationId === citationId)
@@ -287,7 +271,7 @@ export function installSkillEmbed(ctx: Context) {
           const cut = resetOntologyObjectHistory(agent.session)
           if (cut !== undefined) {
             await runtime.sessions.flush(agent.session)
-            owner.historyStarts.set(agent.id, cut)
+            owner.permissionChangeSeqs.set(agent.id, cut)
           }
         })
       }
@@ -392,9 +376,9 @@ export function installSkillEmbed(ctx: Context) {
               nextPermissionCheck = Date.now() + 1_000
             }
             if (exportFileActions.includes(endpoint as RemoteAccessAction) && revision !== v.revision) return
-            const cut = sessionId === undefined ? undefined : owner.historyStarts.get(sessionId)
-            const frame = result.value
-            // Drop a live assistant stream captured before the permission cut.
+            const cut = sessionId === undefined ? undefined : owner.permissionChangeSeqs.get(sessionId)
+            let frame = result.value
+            // Keep saved messages and drop only live output from a superseded permission scope.
             if (typeof frame === 'object' && frame !== null && 'type' in frame) {
               if (frame.type === 'snapshot' && 'assistantStream' in frame && typeof frame.assistantStream === 'object'
                 && frame.assistantStream !== null && 'activeAttempt' in frame.assistantStream) {
@@ -402,6 +386,10 @@ export function installSkillEmbed(ctx: Context) {
                 if (typeof attempt === 'object' && attempt !== null && 'attemptId' in attempt && typeof attempt.attemptId === 'string'
                   && 'startedAfterSeq' in attempt && typeof attempt.startedAfterSeq === 'number') {
                   attempts.set(attempt.attemptId, attempt.startedAfterSeq)
+                  if (cut !== undefined && attempt.startedAfterSeq < cut) {
+                    const streamRevision = 'revision' in frame.assistantStream ? frame.assistantStream.revision : 0
+                    frame = { ...frame, assistantStream: { revision: streamRevision } }
+                  }
                 }
               } else if (frame.type === 'assistant-stream' && 'frame' in frame) {
                 const attempt = frame.frame
@@ -413,7 +401,7 @@ export function installSkillEmbed(ctx: Context) {
                 }
               }
             }
-            yield hideHistoryFrame(frame, cut)
+            yield frame
           }
         } finally { await inOwner(owner, async () => { await iterator.return?.() }) }
       })()
@@ -449,7 +437,7 @@ export function installSkillEmbed(ctx: Context) {
         // Another tab may have attached during the durable owner lookup.
         if (owners.has(accessScope)) continue
         owner = { scope, accessScope, role: v.role, model: { ...ctx.agentDefaultModel.currentSelection() },
-          visits: new Set(), sessions: new Set(), handles: new Map(), historyStarts: new Map() }
+          visits: new Set(), sessions: new Set(), handles: new Map(), permissionChangeSeqs: new Map() }
         owners.set(accessScope, owner)
       }
       if (!visits.has(v.id)) return
@@ -499,6 +487,22 @@ export function installSkillEmbed(ctx: Context) {
     if (!sameIdentity(authorized.role, role)) throw new HarnessError('此 Skill 的数据权限已更新。', 'ONTOLOGY_SKILL_ACCESS_CHANGED')
   }
 
+  /** Retrieve verified excerpts using the same release and credentials as the conversation. */
+  async function searchSkillKnowledge({ visit, credential, role }: Awaited<ReturnType<typeof authorizedVisit>>,
+    question: string, signal: AbortSignal): Promise<{ sources: OntologyKnowledgeSource[] }> {
+    const response = await ctx.ontologyAuthController.fetchEmbedRole(role.id, visit.origin, signal, { ...credential, question })
+    if (!response.ok) {
+      await response.body?.cancel()
+      throw new HarnessError('此 Skill 的知识库不可用。', 'ONTOLOGY_KNOWLEDGE_REQUEST_FAILED')
+    }
+    const value: unknown = await response.json()
+    const sources = typeof value === 'object' && value !== null && 'sources' in value ? readOntologyKnowledgeSources(value.sources) : undefined
+    if (sources === undefined || sources.some(source => source.projectId !== role.projectId)) {
+      throw new HarnessError('文件检索结果格式无效', 'ONTOLOGY_KNOWLEDGE_INVALID_RESPONSE')
+    }
+    return { sources }
+  }
+
   /** Apply the published role and guest tools to both fresh and restored conversations. */
   function guestAgentSetup(owner: ConversationOwner): AgentSetup {
     return async (agentScope, agent) => {
@@ -530,20 +534,16 @@ export function installSkillEmbed(ctx: Context) {
           text: () => [
             'Use the published role. Use read_skill_attachment only for files the user uploaded in this conversation.',
             `Use ${SKILL_EXCEL_TOOL} for Excel tables and ${SKILL_FILE_TOOL} when asked for any other file. Save the requested format and preserve the available fields and masked values.`,
-            knowledgeEnabled ? 'Use the selected knowledge bases for questions about documents.' : '',
             queryVersion(owner.role) === undefined ? 'This conversation cannot query structured business records.'
               : `For business records such as customers, products, and orders, use the read-only Ontology tools for project_id ${JSON.stringify(owner.role.projectId)}. Start with ontology_list_objects, describe the matching object, then query its records or traverse its relationships. Do not guess object or property IDs.`,
           ].filter(Boolean).join('\n') })
         if (knowledgeEnabled) {
           installKnowledgeTool(agentCtx, async (question, signal) => {
-            const role = owner.role
-            const { visit: v, credential } = await authorizedVisit(owner, signal)
-            const result = await ctx.ontologyAuthController.fetchEmbedRole(owner.role.id, v.origin, signal,
-              { ...credential, question })
-            await ensureTurnAccess(owner, role, signal)
-            if (!result.ok) throw new Error('此 Skill 的知识库不可用。')
-            return result.json()
-          })
+            const access = await authorizedVisit(owner, signal)
+            const result = await searchSkillKnowledge(access, question, signal)
+            await ensureTurnAccess(owner, access.role, signal)
+            return result
+          }, true)
         } else {
           // Override the full assistant's inherited knowledge instructions for this visitor.
           agentCtx.systemPrompt.section({ name: 'tool:ontology-knowledge', order: agentCtx.systemPrompt.getSectionOrder('TOOL_SESSION_QUERY') + 21, text: '' })
@@ -551,9 +551,34 @@ export function installSkillEmbed(ctx: Context) {
         installSkillAttachmentReader(agentCtx, agent)
         installSkillFileWriters(agentCtx, agent, workspace.path,
           signal => ensureTurnAccess(owner, owner.role, signal), () => exportDirectory(owner.role))
-        agentCtx.on('agent/pre-step', async ({ signal }, next) => {
-          await ensureTurnAccess(owner, owner.role, signal)
-          return next()
+        agentCtx.on('agent/pre-step', async ({ signal, turn }, next) => {
+          const access = await authorizedVisit(owner, signal)
+          const decision = await next()
+          if (!knowledgeEnabled || decision.kind !== 'enter') return decision
+          const newest = decision.messages.findLast(message => message.source.kind === 'user')
+          const text = newest?.content.flatMap(part => part.type === 'text' ? [part.text] : []).join('\n').trim()
+          if (!text) return decision
+          const question = text.length <= ONTOLOGY_KNOWLEDGE_QUESTION_LIMIT ? text
+            : Array.from(text).slice(0, ONTOLOGY_KNOWLEDGE_QUESTION_LIMIT).join('')
+          let sources: OntologyKnowledgeSource[] = []
+          let summary: string
+          try {
+            const retrievalSignal = AbortSignal.any([signal, access.visit.peer.signal])
+            const result = await searchSkillKnowledge(access, question, retrievalSignal)
+            sources = result.sources
+            summary = sources.length === 0 ? 'No RAGFlow excerpts matched this question.' : 'RAGFlow excerpts for the current question'
+          } catch (error) {
+            signal.throwIfAborted()
+            ctx.logger.warn('Automatic Skill knowledge search failed', error)
+            summary = 'RAGFlow retrieval did not complete for this question.'
+          }
+          // Recheck after retrieval so a permission change cannot admit stale evidence.
+          await ensureTurnAccess(owner, access.role, signal)
+          const retrieval = createUserMessage({
+            source: { kind: 'ontology-project', form: 'notice', summary: ontologyKnowledgeNotice(turn) },
+            content: [{ type: 'text', text: summary }, { type: 'text', text: JSON.stringify(sources) }],
+          })
+          return { ...decision, messages: [...decision.messages, retrieval] }
         }, { prepend: true })
       })
     }
@@ -579,8 +604,8 @@ export function installSkillEmbed(ctx: Context) {
           await runtime.sessions.flush(handle.agent.session)
         }
         using observation = await runtime.sessionQuery.observeSession(id, { projectionMode: 'none' })
-        const cut = historyStart(observation.events)
-        if (cut !== undefined) owner.historyStarts.set(id, cut)
+        const cut = lastPermissionChange(observation.events)
+        if (cut !== undefined) owner.permissionChangeSeqs.set(id, cut)
         owner.sessions.add(id)
       }
       await saveWorkspaceRevision(owner)
@@ -757,12 +782,11 @@ export function installSkillEmbed(ctx: Context) {
         try {
           using observation = await runtime.sessionQuery.observeSession(sessionId, { signal, projectionMode: 'none' })
           // Export the conversation itself. Tool output and private runtime records stay in the Host log.
-          const cut = owner.historyStarts.get(sessionId)
-          const transcript = formatSessionMarkdown(observation.events.filter(({ seq, type }) =>
-            (cut === undefined || seq > cut) && (type === 'session/title' || type === 'turn/start' || type === 'turn/end'
-            || type === 'user/message' || type === 'assistant/message')))
+          const transcript = formatSessionMarkdown(observation.events.filter(({ type }) =>
+            type === 'session/title' || type === 'turn/start' || type === 'turn/end'
+            || type === 'user/message' || type === 'assistant/message'))
           signal.throwIfAborted()
-          if (!(await current(v, peer)) || revision !== v.revision) return visitState(v, true)
+          if (!(await current(v, peer))) return visitState(v, true)
           if (format === 'markdown') {
             return new Response(transcript, { headers: { ...headers, 'content-type': 'text/markdown; charset=utf-8' } })
           }
@@ -787,7 +811,7 @@ export function installSkillEmbed(ctx: Context) {
         if (!owner.sessions.has(input.sessionId)) return denied(403)
         const signal = AbortSignal.any([request.signal, peer.signal])
         using observation = await runtime.sessionQuery.observeSession(input.sessionId, { signal, projectionMode: 'none' })
-        const source = findVisitorCitation(observation.events, input.citationId, owner.historyStarts.get(input.sessionId))
+        const source = findVisitorCitation(observation.events, input.citationId, owner.permissionChangeSeqs.get(input.sessionId))
         if (source === undefined) return denied(404)
         const upstream = await ctx.ontologyAuthController.fetchEmbedSource(v.role.id, v.origin, v.role, source, signal, v.credential)
         if (!(await current(v, peer)) || revision !== v.revision) {
@@ -854,16 +878,7 @@ export function installSkillEmbed(ctx: Context) {
         return response
       }
       const historyRead = method === 'session/page' || method === 'session/events'
-      if (v.peer === peer && (!(fileRead || historyRead) || await current(v, peer) && revision === v.revision)) {
-        const cut = sessionId === undefined ? undefined : owner.historyStarts.get(sessionId)
-        if (historyRead && cut !== undefined && response.ok) {
-          const data: unknown = await response.json()
-          if (typeof data === 'object' && data !== null && 'result' in data && typeof data.result === 'object'
-            && data.result !== null && 'value' in data.result) {
-            return Response.json({ ...data, result: { ...data.result, value: hideHistoryFrame(data.result.value, cut) } }, response)
-          }
-          return Response.json(data, response)
-        }
+      if (v.peer === peer && (!(fileRead || historyRead) || await current(v, peer)) && (!fileRead || revision === v.revision)) {
         return response
       }
       await response.body?.cancel()

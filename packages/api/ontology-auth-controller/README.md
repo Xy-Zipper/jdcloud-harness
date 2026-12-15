@@ -50,7 +50,7 @@ The browser calls `login()` with only an account and password. The Host calls Ru
 
 An authenticated embedding page can call `importSession()` through the Client Remote bridge with a freshly issued Runtime token pair. The Host verifies the Access Token through `/api/runtime/auth/current`, rejects an identity mismatch, and replaces only the current Browser Session's credential record. The method returns redacted status and never returns either token to the caller.
 
-The Host records the authorization version for conversations that call object or action Runtime routes. When it changes, the same conversation accepts the next prompt with fresh model context. The account retains access to its saved transcript.
+The Host records the authorization version for conversations that call object, action or workflow Runtime routes. Workflow discovery, requests and receipts must use the selected Project when the caller has one. A permission change rebuilds model context from the system prompt and user text so follow-ups can identify the earlier record and query it under current permissions. The account retains access to its saved transcript.
 
 The published Skill carrier uses `readSkillObjects()` to send a read with the bound Project, release, and authorization version. The Ontology service checks the entry credential before applying the key's principals or the visitor's identity. `skillLogin()` exchanges password credentials or a handoff token for a Skill session, and renews an existing Skill session by its token.
 

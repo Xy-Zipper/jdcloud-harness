@@ -1,5 +1,7 @@
 /** Browser-safe request and result vocabulary for Ontology Runtime authentication. */
 
+import type { UserMessage } from '@deepseek-ai/dsh-llm'
+
 declare module '@deepseek-ai/dsh-typert-protocol' {
   interface RemoteErrorDetailsMap {
     'ontology/auth-required': { readonly reason: 'missing' | 'expired' }
@@ -101,6 +103,8 @@ export type OntologyRuntimeSessionImport = Extract<OntologyAuthStatus, { readonl
 
 /** Wire name for the Ontology RAGFlow search tool and its durable citation presentation. */
 export const ONTOLOGY_KNOWLEDGE_TOOL = 'ontology_search_knowledge'
+/** Maximum question length in Unicode code points accepted by Runtime knowledge search. */
+export const ONTOLOGY_KNOWLEDGE_QUESTION_LIMIT = 2000
 
 /** An authorized excerpt with the same dataset and document keys used in Ontology slice datasets. */
 export interface OntologyKnowledgeSource {
@@ -117,6 +121,35 @@ export interface OntologyKnowledgeSource {
   readonly nodeIds: readonly string[]
   readonly text: string
   readonly page?: number
+}
+
+const retrievalNoticePrefix = 'RAGFlow retrieval for turn '
+
+/** @param turn - The turn owning the automatic search. @returns The recorded Ontology notice summary. */
+export function ontologyKnowledgeNotice(turn: number): string { return retrievalNoticePrefix + String(turn) }
+
+/**
+ * Read the owning turn without decoding the stored excerpts.
+ * @param source - Message attribution from the conversation log.
+ * @returns The turn when the attribution is an automatic retrieval notice.
+ */
+export function ontologyKnowledgeTurn(source: UserMessage['source']): number | undefined {
+  if (source.kind !== 'ontology-project' || source.form !== 'notice' || !source.summary.startsWith(retrievalNoticePrefix)) return undefined
+  const turn = Number(source.summary.slice(retrievalNoticePrefix.length))
+  return Number.isSafeInteger(turn) && turn >= 1 && source.summary === ontologyKnowledgeNotice(turn) ? turn : undefined
+}
+
+/**
+ * Recover verified citations stored in an automatic retrieval notice.
+ * @param message - An appended message from the conversation log.
+ * @returns The recorded citations when the notice and evidence are valid.
+ */
+export function readOntologyKnowledgeContext({ source, content }: UserMessage): OntologyKnowledgeSource[] | undefined {
+  const payload = content[1]
+  if (ontologyKnowledgeTurn(source) === undefined || payload?.type !== 'text') return undefined
+  let value: unknown
+  try { value = JSON.parse(payload.text) } catch (_invalidJson) { return undefined }
+  return readOntologyKnowledgeSources(value)
 }
 
 /**

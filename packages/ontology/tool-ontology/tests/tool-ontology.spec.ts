@@ -29,6 +29,8 @@ interface FixtureOptions {
   readonly modelingProjectId?: string
   readonly knowledgeResponse?: unknown
   readonly hiddenObjectKey?: boolean
+  readonly agentRules?: unknown
+  readonly workflowResponse?: unknown
 }
 
 /** Mount the real tool and approval services with a Host-only Runtime request recorder. */
@@ -45,6 +47,15 @@ async function fixture(options: FixtureOptions = {}) {
     if (request.path === '/api/runtime/projects') {
       return { projects: [{ id: 'project-sales', name: '销售', description: '销售本体', releaseVersion: 'release-1' }] }
     }
+    if (request.path === '/api/runtime/projects/project-sales/rules/by-order/run') return { outputNodeId: 'end', output: [{ count: 4 }], entityReads: 1, stepsExecuted: 3 }
+    if (request.path.includes('/workflow') && 'workflowResponse' in options) return options.workflowResponse
+    if (request.path === '/api/runtime/projects/project-sales/workflows') {
+      return { items: [{ id: 'report', name: '核查提醒', version: 2, inputs: [{ key: 'area', type: 'string', label: '范围', required: true }] }] }
+    }
+    if (request.path === '/api/runtime/projects/project-sales/workflows/report/requests') return { id: 'ticket', status: 'pending' }
+    if (request.path === '/api/runtime/projects/project-sales/workflow-requests/ticket') {
+      return { id: 'ticket', status: 'approved', workflowId: 'report', version: 2, run: { id: 'run', status: 'failed', error: '通知失败' } }
+    }
     if (request.path === '/api/runtime/projects/project-sales/objects') {
       return {
         objects: [{
@@ -55,6 +66,7 @@ async function fixture(options: FixtureOptions = {}) {
           id: 'rule_order_document', label: '订单是业务单据', sourceTypeId: 'object-order', targetTypeId: 'object-document',
           condition: { propertyId: 'property-order-id', equals: 'order-1' }, enabled: true,
         }],
+        ...(options.agentRules === undefined ? {} : { agentRules: options.agentRules }),
       }
     }
     if (request.path === '/api/runtime/projects/project-sales/objects/object-order') {
@@ -192,6 +204,10 @@ describe('Ontology tools', () => {
       'ontology_query_objects',
       'ontology_get_object',
       'ontology_traverse_link',
+      'ontology_run_rule',
+      'ontology_list_workflows',
+      'ontology_request_workflow',
+      'ontology_get_workflow_request',
       'ontology_prepare_action',
       'ontology_execute_action',
       'ontology_get_draft',
@@ -201,6 +217,33 @@ describe('Ontology tools', () => {
     ])
     await fiber.dispose()
     expect(ctx.tools.schemas()).toEqual([])
+  })
+
+  it('submits a single workflow ticket and distinguishes approval from execution', async () => {
+    const { execute, requestAuthenticated } = await fixture()
+    const scope = { project_id: 'project-sales' }
+    expect(value(await execute('ontology_list_workflows', scope))).toMatchObject({ items: [{ id: 'report', version: 2 }] })
+    const args = { ...scope, workflow_id: 'report', version: 2, reason: '复核', inputs: { area: '西区' } }
+    expect(value(await execute('ontology_request_workflow', args))).toEqual({ id: 'ticket', status: 'pending' })
+    const submitted = requestAuthenticated.mock.calls.at(-1)?.[0]
+    expect(submitted).toMatchObject({
+      method: 'POST', path: '/api/runtime/projects/project-sales/workflows/report/requests',
+      body: { reason: '复核', version: 2, inputs: args.inputs },
+    })
+    expect(submitted).toHaveProperty('body.idempotencyKey', expect.any(String))
+    expect(value(await execute('ontology_get_workflow_request', { ...scope, request_id: 'ticket' }))).toMatchObject({
+      status: 'approved', run: { status: 'failed', error: '通知失败' },
+    })
+    for (const patch of [{ reason: '  ' }, { version: 1.5 }, { workflow_id: '..' }]) {
+      expect((await execute('ontology_request_workflow', { ...args, ...patch })).isError).toBe(true)
+    }
+    expect(requestAuthenticated).toHaveBeenCalledTimes(3)
+  })
+
+  it('rejects invalid workflow metadata and mismatched receipts', async () => {
+    const { execute } = await fixture({ workflowResponse: { id: 'wrong', status: 'approved' } })
+    expect((await execute('ontology_list_workflows', { project_id: 'project-sales' })).isError).toBe(true)
+    expect((await execute('ontology_get_workflow_request', { project_id: 'project-sales', request_id: 'ticket' })).isError).toBe(true)
   })
 
   it('presents exact RAGFlow citations and valid Ontology join keys from the signed-in search', async () => {
@@ -304,6 +347,32 @@ describe('Ontology tools', () => {
     expect(value(await execute('ontology_query_objects', {
       project_id: 'project-sales', object_type_id: 'object-order',
     }))).toMatchObject({ records: [{ primaryKey: null, properties: { 'property-customer': '张***司' } }], total: 1 })
+  })
+
+  it('gives the model published query procedures from the authorized project', async () => {
+    const agentRules = [{
+      id: 'orders', label: '查询订单', entryNodeId: 'start',
+      steps: [
+        { id: 'start', kind: 'trigger', instruction: '识别订单查询', next: [{ target: 'query' }] },
+        { id: 'query', kind: 'entity', objectTypeIds: ['object-order'], entity: { mode: 'list' }, next: [{ target: 'loop' }] },
+        { id: 'loop', kind: 'loop', loop: { collection: { source: 'step', nodeId: 'query' }, itemName: 'order' },
+          next: [{ target: 'variable', branch: 'each' }, { target: 'output', branch: 'done' }] },
+        { id: 'variable', kind: 'variable', variable: { name: 'id', value: { source: 'step', nodeId: 'loop', propertyId: 'property-order-id' } },
+          next: [{ target: 'output' }] },
+        { id: 'output', kind: 'output', instruction: '返回订单编号' },
+      ],
+    }]
+    const { execute } = await fixture({ agentRules })
+    expect(value(await execute('ontology_list_objects', { project_id: 'project-sales' }))).toMatchObject({
+      agentRules, agentRuleGuidance: expect.stringContaining('up to the done target'),
+    })
+  })
+
+  it('runs a discovered server rule with one authorized read request', async () => {
+    const { execute, requestAuthenticated } = await fixture()
+    expect(value(await execute('ontology_run_rule', { project_id: 'project-sales', rule_id: 'by-order', inputs: { region: 'north' } })))
+      .toMatchObject({ outputNodeId: 'end', output: [{ count: 4 }] })
+    expect(requestAuthenticated.mock.calls.at(-1)?.[0]).toEqual({ method: 'POST', path: '/api/runtime/projects/project-sales/rules/by-order/run', body: { inputs: { region: 'north' } } })
   })
 
   it('discovers published ids before querying and traversing records', async () => {

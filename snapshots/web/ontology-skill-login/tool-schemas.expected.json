@@ -110,6 +110,33 @@
       }
     },
     {
+      "name": "ontology_run_rule",
+      "description": "Run one published read-only rule with execution=runtime from ontology_list_objects. Use the discovered rule id and its named inputs.",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string",
+            "description": "Exact Project id returned by ontology_list_projects."
+          },
+          "rule_id": {
+            "type": "string",
+            "description": "Exact discovered rule id."
+          },
+          "inputs": {
+            "type": "object",
+            "description": "Input values keyed by the names declared by the rule.",
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "project_id",
+          "rule_id",
+          "inputs"
+        ]
+      }
+    },
+    {
       "name": "ontology_traverse_link",
       "description": "Traverse one published Link from a source record in the outgoing or incoming direction.",
       "parameters": {

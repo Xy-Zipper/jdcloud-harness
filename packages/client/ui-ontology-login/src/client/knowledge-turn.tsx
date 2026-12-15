@@ -8,10 +8,11 @@ import type { PdfExcerptLocator } from '@deepseek-ai/dsh-client-ui-sidebar-docum
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type { ConversationNodeDefinition } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-sidebar-right/client'
-import { readOntologyKnowledgeSources, type OntologyKnowledgeSource } from '@deepseek-ai/dsh-api-ontology-auth-controller/types'
+import { ontologyKnowledgeTurn, readOntologyKnowledgeContext, readOntologyKnowledgeSources, type OntologyKnowledgeSource } from '@deepseek-ai/dsh-api-ontology-auth-controller/types'
 import { isAppendSurfaceEvent } from '@deepseek-ai/dsh-session/surface'
-import { KnowledgeCitation, KnowledgeFileLink, KnowledgeResults, type KnowledgeSelection } from './KnowledgeSources.tsx'
+import { KnowledgeCitation, KnowledgeExcerpt, KnowledgeFileLink, KnowledgeResults, type KnowledgeSelection } from './KnowledgeSources.tsx'
 import { NS } from './locales.ts'
+import css from './Knowledge.module.css'
 
 const tabKind = 'ontologyKnowledge'
 const tabId = '@deepseek-ai/dsh-client-ui-ontology-login/knowledge-results'
@@ -38,6 +39,7 @@ function proseReferences(value: string, followingCode?: string): ProseReference[
 interface KnowledgeTurn {
   readonly turn: number
   readonly sources: readonly OntologyKnowledgeSource[]
+  readonly retrieved?: readonly OntologyKnowledgeSource[] | undefined
   readonly earlier?: Readonly<KnowledgeTurn> | undefined
 }
 
@@ -60,6 +62,10 @@ export const knowledgeTurn: ConversationNodeDefinition<KnowledgeTurn> = {
   kind: turnDataKey,
   match(event) {
     if (event.type === 'turn/start') return { id: String(event.data.turn), role: 'start' }
+    if (event.type === 'user/message' && isAppendSurfaceEvent(event)) {
+      const turn = ontologyKnowledgeTurn(event.data.source)
+      if (turn !== undefined) return { id: String(turn), role: 'update' }
+    }
     if (event.type === 'tool/result' && isAppendSurfaceEvent(event)
       && event.data.meta !== null && typeof event.data.meta === 'object'
       && 'knowledgeSources' in event.data.meta) return { id: String(event.data.turn), role: 'update' }
@@ -73,18 +79,46 @@ export const knowledgeTurn: ConversationNodeDefinition<KnowledgeTurn> = {
     return { turn: event.data.turn, sources: [], earlier }
   },
   update({ state }, { event }) {
-    if (event.type !== 'tool/result' || event.data.message.isError === true) return state
-    const meta = event.data.meta
-    const hits = typeof meta === 'object' && meta !== null ? readOntologyKnowledgeSources(Reflect.get(meta, 'knowledgeSources')) : undefined
-    if (hits === undefined || hits.length === 0) return state
+    const retrieved = event.type === 'user/message' ? readOntologyKnowledgeContext(event.data) : undefined
+    const toolMeta = event.type === 'tool/result' && event.data.message.isError !== true ? event.data.meta : undefined
+    const hits = retrieved ?? (typeof toolMeta === 'object' && toolMeta !== null && 'knowledgeSources' in toolMeta
+      ? readOntologyKnowledgeSources(toolMeta.knowledgeSources) : undefined)
+    if (hits === undefined || (hits.length === 0 && retrieved === undefined)) return state
     const names = new Set(state.sources.map(source => source.citationId))
-    return { ...state, sources: [...state.sources, ...hits.filter(source => !names.has(source.citationId))] }
+    return {
+      ...state,
+      sources: [...state.sources, ...hits.filter(source => !names.has(source.citationId))],
+      retrieved: retrieved ?? state.retrieved,
+    }
   },
   buildLocationData({ state }, scope, previous) {
     if (scope !== 'turn' || state === undefined || (state.sources.length === 0 && state.earlier === undefined)) return null
     if (previous?.kind === 'turn' && previous.key === turnDataKey && previous.value === state) return previous
     return { kind: 'turn', turn: state.turn, key: turnDataKey, value: state }
   },
+}
+
+/** Keep the original excerpt visible even when the model omits an inline citation. */
+function RetrievedEvidence({ turn, useSession, locatePage, t }: PropsRuntime<'conversation.chat.turnTail'>
+  & PropsLocale<typeof NS> & InjectFace<{ locatePage: PdfExcerptLocator }>) {
+  const visitorSessionId = useSession(snapshot => snapshot.sessionId)
+  const sources = turn.data.get(turnDataKey)?.retrieved
+  const source = sources?.[0]
+  const closing = turn.data.get('turn-tail')?.closing
+  if (sources === undefined || source === undefined || closing == null || visitorSessionId === undefined) return null
+  const answerText = closing.blocks.flatMap(block => block.kind === 'text' ? [block.text] : []).join('\n\n')
+  return (
+    <aside className={css.evidence} aria-label={t('knowledgeEvidence')} data-ontology-knowledge-evidence="">
+      <div className={css.sourceLocation}>
+        <strong>{t('knowledgeEvidence')}</strong>
+        <KnowledgeCitation selection={{ sources, index: 0, answerText, visitorSessionId }} locatePage={locatePage} t={t} />
+      </div>
+      <div className={css.evidenceFile}>
+        {source.fileName}{source.page !== undefined && <> · {t('knowledgePage', { page: String(source.page) })}</>}
+      </div>
+      <blockquote className={css.quote} data-collapsed=""><KnowledgeExcerpt text={source.text} t={t} /></blockquote>
+    </aside>
+  )
 }
 
 function KnowledgeResultsTab({ useTabInfo, locatePage, t }: PropsRuntime<'sidebar.right.pane.tab'>
@@ -246,6 +280,9 @@ function* availableSources(state: Readonly<KnowledgeTurn>): Iterable<OntologyKno
 export function installKnowledgeCitations(ctx: Context, compact: boolean, locatePage: PdfExcerptLocator, visitor = false): void {
   ctx.effect(() => ctx.uiConversation.events.register(knowledgeTurn))
   const t = ctx.locale.bind(NS)
+  if (visitor) ctx.effect(() => ctx.slots.inject('conversation.chat.turnTail', () => ctx.slots.register({
+    name: 'conversation.chat.turnTail', id: 'ontology-knowledge-evidence', locale: NS, inject: () => ({ locatePage }),
+  }, RetrievedEvidence)))
   if (!compact) ctx.inject(['sidebarRight', 'sidebarRightTabs'], (scope) => {
     scope.effect(() => scope.sidebarRightTabs.register({ id: tabId, kind: tabKind, title: () => t('knowledgeSources') }))
     scope.effect(() => {
