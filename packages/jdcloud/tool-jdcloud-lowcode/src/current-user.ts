@@ -102,7 +102,7 @@ export function parseCurrentUserCapabilities(value: unknown): Pick<
 /**
  * Read the current account's user, department, and role IDs for one batched name lookup.
  * @param value - Unwrapped JDCloud current-user response data.
- * @returns IDs grouped by member kind and deduplicated request order.
+ * @returns IDs grouped by member kind and deduplicated request order. Null department or role lists become empty arrays.
  */
 export function parseCurrentMemberLookup(value: unknown): LowcodeCurrentMemberLookup {
   const root = requireRecord(value, 'JDCloud current-user response')
@@ -218,7 +218,7 @@ export function parseTenantRoles(value: unknown): LowcodeTenantRole[] {
 /**
  * Parse `/api/system/permission/organize/-1/user` into bounded user candidates.
  * @param value - Unwrapped JDCloud organization-user response data.
- * @returns Search total and user selections with unresolved department and role ids.
+ * @returns Search total and user selections with unresolved department and role IDs. Null ID lists become empty arrays.
  */
 export function parseTenantUserSearch(value: unknown): LowcodeTenantUserSearch {
   const root = requireRecord(value, 'JDCloud tenant-user response')
@@ -300,8 +300,9 @@ export function renderCapabilitySnapshot(snapshot: LowcodeCapabilitySnapshot): s
     + JSON.stringify(value)
 }
 
-/** Parse one external array of member IDs and preserve its first occurrence order. */
+/** JDCloud uses null for unassigned departments or roles. Preserve the first occurrence of each ID. */
 function requireIdList(value: unknown, label: string): string[] {
+  if (value === null) return []
   if (!Array.isArray(value)) throw new Error(`${label} are invalid`)
   return [...new Set(value.map(id => requireNonEmptyString(id, label)))]
 }

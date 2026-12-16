@@ -14,6 +14,11 @@ const PROJECT = '6ad81c131f280486bb45ac3f'
 const LEDGER = '6ad81c871f280486bb45ac5f'
 const id = value => typeof value === 'string' && /^[a-f0-9]{24}$/iu.test(value)
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
+function mediaEventKey(input, scenario) {
+  if (input.videoScope === 'project') return `project-video:${input.spaceId}:${input.projectId}:${input.requestId}`
+  if (input.imageScope === 'project') return `project-image:${input.spaceId}:${input.projectId}:${input.requestId}`
+  return `${scenario}:${input.spaceId}:${input.projectId}:${input.planId}:${input.requestId}`
+}
 const filter = (enCode, value) => ({ enCode, method: 'eq', type: 'custom', value })
 const remakeFailure = (status, code, message) => new VideoRemakeError(status, code, message)
 function pointMicros(value) {
@@ -472,7 +477,7 @@ export function createBillingRecorder(config, auth, keys, fetcher = fetch) {
     },
     /** 已授权任务列表读取原请求的本地费用回执，页面刷新不丢失实际积分。 */
     async consumption(input, scenario) {
-      const eventKey = `${scenario}:${input.spaceId}:${input.projectId}:${input.planId}:${input.requestId}`
+      const eventKey = mediaEventKey(input, scenario)
       const record = await read(join(directory, `${hash([config.tenantId, eventKey])}.json`))
       return record ? { ...(record.row.customerCharge === undefined ? {} : { credits: record.row.customerCharge }),
         status: record.row.chargeStatus, reason: record.row.reason } : undefined
@@ -490,7 +495,7 @@ export function createBillingRecorder(config, auth, keys, fetcher = fetch) {
         requestId: input.requestId, scenario, provider,
         ...(task.providerAccountRef ? { providerAccountRef: task.providerAccountRef } : {}),
         modelKey: task.model || (scenario === 'image' ? input.model || 'doubao-seedream-5-0-pro-260628' : 'doubao-seedance-2-5-260628'),
-        usageEventKey: `${scenario}:${input.spaceId}:${input.projectId}:${input.planId}:${input.requestId}`,
+        usageEventKey: mediaEventKey(input, scenario),
         ...(providerRequestId ? { providerRequestId } : {}), status: failure ? 'failed' : task.status,
         usageStatus: scenario === 'image' ? (task.result ? 'reported' : 'pending') : validVideo ? 'reported' : 'pending',
         ...(scenario === 'image' && task.result ? { imageCount: 1 } : {}),

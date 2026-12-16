@@ -99,7 +99,7 @@ export function isGenerationConfig(value) {
         && (v.audioReferences === undefined || Array.isArray(v.audioReferences) && v.audioReferences.every(isVideoAudioReference));
 }
 /** 按各自顺序校验实际提交的图片、视频和音色。 */
-export function seedanceIssues(config, prompt, duration) {
+export function seedanceIssues(config, prompt, duration, projectImageCount) {
     const issues = [];
     const model = SEEDANCE_MODELS.find(model => model.value === (config.model ?? SEEDANCE_MODEL));
     if (!model)
@@ -114,15 +114,16 @@ export function seedanceIssues(config, prompt, duration) {
     const clips = config.audioClips ?? [];
     const voices = config.audioReferences ?? [];
     const audioCount = voices.length + clips.length;
-    const total = config.references.length + videos.length + audioCount;
+    const imageCount = projectImageCount ?? config.references.length;
+    const total = imageCount + videos.length + audioCount;
     if (total > model.maxReferenceAssets)
         issues.push(`本批参考素材合计 ${total} 个，超过 ${model.label} 的 ${model.maxReferenceAssets} 个上限。请移除多余素材或拆分批次。`);
-    if (!config.references.length && !videos.length && (!audioCount || model.value !== SEEDANCE_MODEL)) {
+    if (projectImageCount === undefined && !imageCount && !videos.length && (!audioCount || model.value !== SEEDANCE_MODEL)) {
         issues.push(audioCount
             ? 'Seedance 2.0 系列使用参考音频时，请同时添加图片或视频。'
             : '请为本批添加至少一张参考图或一段参考视频。');
     }
-    if (config.references.length > model.maxImages)
+    if (imageCount > model.maxImages)
         issues.push(`${model.label} 全模态参考每批最多支持 ${model.maxImages} 张图片，请调整批次或选择其他模型。`);
     const ids = new Set();
     config.references.forEach((ref, i) => {
@@ -162,7 +163,7 @@ export function seedanceIssues(config, prompt, duration) {
     });
     const authoredText = [prompt, ...[...config.references, ...videos, ...clips].map(ref => ref.purpose)].join('\n');
     for (const match of authoredText.matchAll(/@(?:图片|图像|image)\s*(\d+)/giu)) {
-        if (Number(match[1]) < 1 || Number(match[1]) > config.references.length)
+        if (Number(match[1]) < 1 || Number(match[1]) > imageCount)
             issues.push(`提示词中的图片${match[1]}没有对应参考图。`);
     }
     for (const match of authoredText.matchAll(/@(?:视频|video)\s*(\d+)/giu)) {
@@ -232,9 +233,23 @@ export function buildSeedanceRequest(config, prompt, duration, urls, audioUrls =
         }).join('\n')}`
         : '';
     const text = `${cleanVideoSceneNotes(prompt).trim()}${uses('图片', config.references)}${uses('视频', config.videoReferences ?? [])}${voiceText}${uses('音频', config.audioClips ?? [], config.audioReferences?.length ?? 0)}`;
+    return seedancePayload(config, text, duration, urls, audioUrls, videoUrls);
+}
+
+/**
+ * @param config - Validated generation settings.
+ * @param text - Final prompt in provider reference order.
+ * @param duration - Whole seconds.
+ * @param urls - Verified image references.
+ * @param audioUrls - Verified audio references.
+ * @param videoUrls - Verified video references.
+ * @returns The provider payload, omitting reference mode for text-only requests.
+ */
+export function seedancePayload(config, text, duration, urls, audioUrls = [], videoUrls = []) {
     const model = seedanceModel(config.model);
+    const hasReferences = urls.length + audioUrls.length + videoUrls.length > 0;
     // 任务类型引导和输出格式参数仅适用于 2.5，2.0 系列使用其默认 MP4 输出。
-    return { model: model.value, ...(model.value === SEEDANCE_MODEL ? { omni_reference_task_type: 'reference', output_format: 'mp4' } : {}), content: [
+    return { model: model.value, ...(model.value === SEEDANCE_MODEL ? { ...(hasReferences && { omni_reference_task_type: 'reference' }), output_format: 'mp4' } : {}), content: [
             { type: 'text', text },
             ...urls.map(url => ({ type: 'image_url', image_url: { url }, role: 'reference_image' })),
             ...videoUrls.map(url => ({ type: 'video_url', video_url: { url }, role: 'reference_video' })),

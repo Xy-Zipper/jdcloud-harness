@@ -254,6 +254,8 @@ export const SKILL_INSTALL_MAX_FILES = 128
 export const SKILL_INSTALL_MAX_FILE_BYTES = 5 * 1024 * 1024
 /** Security cap for all files inside one imported Skill folder. */
 export const SKILL_INSTALL_MAX_TOTAL_BYTES = 20 * 1024 * 1024
+/** Security cap for a ZIP, including overhead beyond its expanded file budget. */
+export const SKILL_INSTALL_MAX_ARCHIVE_BYTES = 21 * 1024 * 1024
 
 /** Stable validation categories returned by the workspace skill installer. */
 export type SkillInstallInvalidReason =
@@ -263,6 +265,7 @@ export type SkillInstallInvalidReason =
   | 'file-too-large'
   | 'folder-too-large'
   | 'frontmatter'
+  | 'invalid-archive'
   | 'invalid-file-content'
   | 'invalid-file-path'
   | 'missing-skill-file'
@@ -281,12 +284,18 @@ export interface SkillInstallFile {
   readonly contentBase64: string
 }
 
-/** Session-addressed request to install one complete Skill folder. */
-export interface SkillInstallRequest {
+/** One complete Skill provided as loose files or a padded Base64 ZIP archive. */
+export type SkillInstallContent =
+  | { readonly files: readonly SkillInstallFile[]; readonly archiveBase64?: never }
+  | { readonly archiveBase64: string; readonly files?: never }
+
+/** Session-addressed request to install one complete Skill. */
+export type SkillInstallRequest = SkillInstallContent & {
   readonly sessionId: SessionId
   /** Omission preserves the project target for clients that predate account Skill management. */
   readonly scope?: SkillInstallScope
-  readonly files: readonly SkillInstallFile[]
+  /** Replace a same-name folder in this scope after the new files are staged. */
+  readonly replaceExisting?: boolean
 }
 
 /** Installed skill metadata returned to the browser catalog. */
@@ -315,9 +324,10 @@ export interface AccountSkillListValue {
 }
 
 /** Account Skill folder installation independent of a Session workspace. */
-export interface AccountSkillInstallRequest {
+export type AccountSkillInstallRequest = SkillInstallContent & {
   readonly scope: SkillManagedScope
-  readonly files: readonly SkillInstallFile[]
+  /** Replace a same-name folder in this scope after the new files are staged. */
+  readonly replaceExisting?: boolean
 }
 
 /** Account Skill deletion independent of a Session workspace. */

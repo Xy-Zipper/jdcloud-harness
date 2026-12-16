@@ -170,6 +170,20 @@ describe('current-member wire validation coverage', () => {
     })
   })
 
+  it.each([
+    { departmentId: ['department-1'], roleId: null, ids: ['user-1', 'department-1'] },
+    { departmentId: null, roleId: ['role-1'], ids: ['user-1', 'role-1'] },
+    { departmentId: null, roleId: null, ids: ['user-1'] },
+  ])('treats null current-user assignments as empty for %j', ({ departmentId, roleId, ids }) => {
+    const lookup = parseCurrentMemberLookup({ userInfo: { id: 'user-1', departmentId, roleId } })
+    expect(lookup).toEqual({
+      ids,
+      userId: 'user-1',
+      departmentIds: departmentId ?? [],
+      roleIds: roleId ?? [],
+    })
+  })
+
   it('rejects malformed current-user member ids', () => {
     expect(() => parseCurrentMemberLookup(undefined)).toThrow('current-user response is invalid')
     expect(() => parseCurrentMemberLookup({ userInfo: null })).toThrow('current-user profile is invalid')
@@ -177,7 +191,7 @@ describe('current-member wire validation coverage', () => {
       userInfo: { id: '', departmentId: [], roleId: [] },
     })).toThrow('current-user id is invalid')
     expect(() => parseCurrentMemberLookup({
-      userInfo: { id: 'user-1', departmentId: null, roleId: [] },
+      userInfo: { id: 'user-1', roleId: [] },
     })).toThrow('department ids are invalid')
     expect(() => parseCurrentMemberLookup({
       userInfo: { id: 'user-1', departmentId: [1], roleId: [] },
@@ -347,7 +361,7 @@ describe('tenant-user search wire validation coverage', () => {
           realName: '舒畅',
           phone: '',
           departmentId: ['department-deleted'],
-          roleId: [],
+          roleId: null,
         },
       ],
       pagination: { total: 2 },
@@ -428,7 +442,7 @@ describe('tenant-user search wire validation coverage', () => {
       pagination: { total: 1 },
     })).toThrow('tenant-user "user-1" phone is invalid')
     expect(() => parseTenantUserSearch({
-      list: [{ id: 'user-1', realName: 'User', phone: '', departmentId: null, roleId: [] }],
+      list: [{ id: 'user-1', realName: 'User', phone: '', departmentId: 'department-1', roleId: [] }],
       pagination: { total: 1 },
     })).toThrow('department ids are invalid')
     expect(() => parseTenantUserSearch({

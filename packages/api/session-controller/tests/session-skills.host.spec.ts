@@ -1,5 +1,11 @@
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { zipSync } from 'fflate'
 import { Context } from '@deepseek-ai/cordis'
 import AgentRegistry from '@deepseek-ai/dsh-agent'
+import LocalFileSystem from '@deepseek-ai/dsh-fs-local'
+import { FsError } from '@deepseek-ai/dsh-fs'
 import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { createLiveSession, provideWorkingDirectoryFixture } from '@deepseek-ai/dsh-agent-loop-testkit'
@@ -56,6 +62,56 @@ async function context(): Promise<Context> {
 }
 
 describe('SessionSkillCatalog', () => {
+  it('replaces an account Skill only after writing all new files and preserves an older installation on failure', async () => {
+    const root = await realpath(await mkdtemp(join(tmpdir(), 'dsh-account-skills-')))
+    const ctx = new Context()
+    const signal = new AbortController().signal
+    try {
+      await ctx.plugin(LocalFileSystem, { cwd: root })
+      const workspaceRoot = join(root, 'account')
+      await mkdir(workspaceRoot)
+      const personalSkillDirectory = join(workspaceRoot, '.dsh', 'skills')
+      ctx.provide('jdcloudAuthController', {
+        owns: () => Promise.resolve(false),
+        assertWorkspacePath: () => Promise.resolve(),
+        currentSkillAccess: () => Promise.resolve({
+          userId: 'member', administrator: false, workspaceRoot, personalSkillDirectory,
+          managedSkillDirectory: join(root, '.dsh', 'skills'),
+        }),
+      } as never)
+      const catalog = new SessionSkillCatalog(ctx)
+      const archive = (description: string, companion: string) => ({
+        scope: 'personal' as const,
+        archiveBase64: Buffer.from(zipSync({
+          'package/SKILL.md': Buffer.from(`---\nname: batch-skill\ndescription: ${description}\n---\n`),
+          [`package/${companion}`]: Buffer.from('supporting data'),
+        })).toString('base64'),
+      })
+      const target = join(personalSkillDirectory, 'batch-skill')
+      await catalog.createAccount(archive('Original version', 'old.txt'), signal)
+      const write = vi.spyOn(ctx.fs, 'writeBytes').mockRejectedValueOnce(new FsError('write failed', 'FS_IO_ERROR'))
+      await expect(catalog.createAccount({ ...archive('Replacement', 'new.txt'), replaceExisting: true }, signal))
+        .rejects.toMatchObject({ code: 'gateway/internal' })
+      write.mockRestore()
+      expect(await readFile(join(target, 'SKILL.md'), 'utf8')).toContain('Original version')
+      expect((await readdir(target)).sort()).toEqual(['SKILL.md', 'old.txt'])
+      expect(await readdir(personalSkillDirectory)).toEqual(['batch-skill'])
+
+      await expect(catalog.createAccount(archive('Replacement', 'new.txt'), signal))
+        .rejects.toMatchObject({ code: 'skill/already-exists' })
+      await expect(catalog.createAccount({ ...archive('Replacement', 'new.txt'), replaceExisting: true }, signal))
+        .resolves.toMatchObject({ skill: { name: 'batch-skill', description: 'Replacement' } })
+      expect((await readdir(target)).sort()).toEqual(['SKILL.md', 'new.txt'])
+      await expect(catalog.listAccount(signal)).resolves.toMatchObject({
+        skills: [{ name: 'batch-skill', description: 'Replacement', scope: 'personal' }],
+        installScopes: ['personal'],
+      })
+    } finally {
+      await ctx.fiber.dispose()
+      await rm(root, { recursive: true, force: true })
+    }
+  })
+
   it('reads a moved cold Session catalog from its recorded current directory without resuming an Agent', async () => {
     const ctx = await context()
     const sessionId = brandString<SessionId>('cold-skills')

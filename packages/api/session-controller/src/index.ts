@@ -62,6 +62,7 @@ import type {
 export type * from './types.ts'
 export { ApiSessionNotFound } from './agent.ts'
 export { SessionSkillCatalog } from './skill-catalog.ts'
+export { skillFilesFromZip } from './skill-archive.ts'
 
 declare module '@deepseek-ai/cordis' {
   interface Context {

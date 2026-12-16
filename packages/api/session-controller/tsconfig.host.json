@@ -25,12 +25,17 @@
     "src/list.ts",
     "src/media-references.ts",
     "src/archived-session-gate.ts",
+    "src/skill-archive.ts",
     "src/skill-catalog.ts",
+    "src/skill-install-directory.ts",
     "src/continuation.ts"
   ],
   "references": [
     {
       "path": "../gateway/tsconfig.host.json"
+    },
+    {
+      "path": "../../util/atomic-write"
     },
     {
       "path": "../../util/timeout"

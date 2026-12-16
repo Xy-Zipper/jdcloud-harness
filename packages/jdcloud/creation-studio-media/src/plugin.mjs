@@ -10,7 +10,7 @@ import { IMAGE_SIZES } from './image-generation.mjs';
 import { DEFAULT_IMAGE_MODEL, SEEDREAM_MODELS } from './seedream.mjs';
 export const name = 'creation-studio-media';
 const prefix = '/api/external/v1/creation-studio/media/';
-const operations = ['config', 'images/generate', 'images/quote', 'images/tasks', 'images/refresh', 'images/list', 'video/tasks', 'video/refresh', 'video/list', 'video/remake-transcript', 'billing/list', 'billing/sync', 'white-background/tasks', 'white-background/refresh', 'white-background/list'];
+const operations = ['config', 'images/general', 'images/generate', 'images/quote', 'images/tasks', 'images/refresh', 'images/list', 'video/general', 'video/general/refresh', 'video/general/list', 'video/tasks', 'video/refresh', 'video/list', 'video/remake-transcript', 'billing/list', 'billing/sync', 'white-background/tasks', 'white-background/refresh', 'white-background/list'];
 /** 工具只能操作本轮真实用户消息绑定的项目，工具结果不能重绑定项目上下文。 */
 function assertProjectTurn(exec, args, tenantId, paidImage = false) {
     const event = exec.agent?.session.snapshotEvents().findLast((event) => event.type === 'user/message' && event.data.source?.kind === 'user');
@@ -114,7 +114,8 @@ export function apply(ctx, config) {
                 catch (error) {
                     const failure = error;
                     send(failure.status || 400, { code: failure.status || 400, ...(failure.code ? { errorCode: failure.code } : {}),
-                        ...(operation === 'video/tasks' && failure.submissionState === 'not-submitted' ? { submissionState: 'not-submitted' } : {}),
+                        ...(['images/general', 'video/general', 'video/general/refresh'].includes(operation) && failure.requestId ? { requestId: failure.requestId } : {}),
+                        ...(['video/general', 'video/tasks'].includes(operation) && failure.submissionState === 'not-submitted' ? { submissionState: 'not-submitted' } : {}),
                         message: failure.message || '媒体任务执行失败。' });
                 }
             },

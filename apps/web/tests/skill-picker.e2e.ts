@@ -68,13 +68,18 @@ describe('web e2e: searchable skill picker and project-local management', () => 
   })
 
   it('searches and inserts a catalog skill through the dedicated composer button', async () => {
-    onTestFailed(() => saveFailureShot(page, 'web-e2e-skill-picker'))
+    onTestFailed(async () => {
+      await saveFailureShot(page, 'web-e2e-skill-picker')
+      await page.keyboard.press('Escape')
+    })
     const input = page.locator('[data-composer-input]').first()
     await page.getByRole('button', { name: 'Choose skill', exact: true }).click()
     const picker = page.getByRole('dialog', { name: 'Skills', exact: true })
     await picker.waitFor({ timeout: 10_000 })
-    await picker.getByRole('textbox', { name: 'Search skills' }).fill('workspace')
-    expect(await picker.getByRole('option', { name: /workspace-summary/ }).count()).toBe(1)
+    await picker.getByRole('textbox', { name: 'Search skills' }).fill('workspace-sum')
+    const match = picker.getByRole('option', { name: /workspace-summary/ })
+    await match.waitFor()
+    expect(await match.count()).toBe(1)
     const snapshot = await captureStableAria(
       page,
       '[role="dialog"][aria-label="Skills"]',
@@ -82,7 +87,7 @@ describe('web e2e: searchable skill picker and project-local management', () => 
     )
     await compareOrRefreshGolden(PICKER_EXPECTED, snapshot, MODE)
 
-    await picker.getByRole('option', { name: /workspace-summary/ }).click()
+    await match.click()
     await expect.poll(() => input.textContent()).toBe(`/${SEEDED_SKILL} `)
     await writeComposerDraft(page, input, '')
     expect(tripwire.pageErrors).toEqual([])
@@ -105,8 +110,12 @@ describe('web e2e: searchable skill picker and project-local management', () => 
     await page.getByRole('dialog', { name: 'Skills', exact: true })
       .getByRole('button', { name: 'Manage skills', exact: true }).click()
     const manager = page.getByRole('dialog', { name: 'Manage skills', exact: true })
-    await manager.locator('input[type="file"]').setInputFiles(source)
-    await manager.getByText('Read 1 files', { exact: true }).waitFor()
+    const [folderChooser] = await Promise.all([
+      page.waitForEvent('filechooser'),
+      manager.getByRole('button', { name: 'Choose folder', exact: true }).click(),
+    ])
+    await folderChooser.setFiles(source)
+    await manager.getByRole('checkbox', { name: CREATED_SKILL, exact: true }).waitFor()
     const snapshot = await captureStableAria(
       page,
       '[role="dialog"][aria-label="Manage skills"]',
@@ -130,8 +139,10 @@ describe('web e2e: searchable skill picker and project-local management', () => 
     expect(installed).toContain('Return a concise workspace summary.')
 
     await page.getByRole('button', { name: 'Choose skill', exact: true }).click()
-    expect(await page.getByRole('dialog', { name: 'Skills', exact: true })
-      .getByRole('option', { name: new RegExp(CREATED_SKILL) }).count()).toBe(1)
+    const imported = page.getByRole('dialog', { name: 'Skills', exact: true })
+      .getByRole('option', { name: new RegExp(CREATED_SKILL) })
+    await imported.waitFor()
+    expect(await imported.count()).toBe(1)
     await page.keyboard.press('Escape')
     expect(tripwire.pageErrors).toEqual([])
     expect(tripwire.warnings).toEqual([])
@@ -148,31 +159,30 @@ describe('web e2e: searchable skill picker and project-local management', () => 
       scope: 'personal',
     }))
     // Account catalogs require a tenant login. Supply only that response for the assembled page.
-    await shortPage.route('**/api/skills/list', (route) => {
+    await shortPage.route('**/api/skills/listAccount', (route) => {
       const request = route.request().postDataJSON() as { rpcId: string }
       return route.fulfill({
         json: {
           type: 'server-response',
           rpcId: request.rpcId,
-          result: { ok: true, value: { skills: managedSkills, managedSkills, installScopes: ['personal', 'built-in'] } },
+          result: { ok: true, value: { skills: managedSkills, installScopes: ['personal', 'built-in'] } },
         },
       })
     })
     await shortPage.goto(scaffold.authenticatedUrl)
-    await connectFreshWorkspace(shortPage, scaffold.workspaceCwd)
     await openSettings(shortPage, 'en')
     const settings = shortPage.getByRole('dialog', { name: 'Settings', exact: true })
     await settings.getByRole('button', { name: 'Skills', exact: true }).click()
     await settings.getByRole('button', { name: 'Manage skills', exact: true }).click()
     const manager = shortPage.getByRole('dialog', { name: 'Manage skills', exact: true })
-    const installed = manager.getByRole('heading', { name: 'Installed skills', exact: true }).locator('..')
+    const installed = manager.getByRole('region', { name: 'Installed skills', exact: true }).locator('[tabindex="0"]')
     const last = installed.getByRole('button', { name: 'Delete workspace-automation-skill-12', exact: true })
     for (const viewport of [{ width: 1280, height: 620 }, { width: 390, height: 660 }]) {
       await shortPage.setViewportSize(viewport)
       const dialog = await manager.boundingBox()
       expect(dialog?.y).toBeGreaterThan(0)
       expect(dialog!.y + dialog!.height).toBeLessThan(viewport.height)
-      for (const name of ['Close skill manager', 'Choose folder', 'Cancel', 'Import skill']) {
+      for (const name of ['Close skill manager', 'Choose folder', 'Choose ZIP files', 'Cancel', 'Import skill']) {
         const visible = await manager.getByRole('button', { name, exact: true }).evaluate((button) => {
           const { x, y, width, height } = button.getBoundingClientRect()
           const center = document.elementFromPoint(x + width / 2, y + height / 2)

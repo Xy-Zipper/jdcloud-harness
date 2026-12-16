@@ -120,6 +120,9 @@ export const VIEWER_ENDPOINT_CLASSES = {
   'session/delete': 'owner-only', // permanent deletion belongs to the owner
   'skills/create': 'owner-only', // only the owner installs shared Skill files
   'skills/delete': 'owner-only', // only the owner removes shared Skill files
+  'skills/listAccount': 'owner-only',
+  'skills/createAccount': 'owner-only',
+  'skills/deleteAccount': 'owner-only',
   'session/create': 'owner-only', // owner creates a Session
   'models/initializeDefaultModel': 'owner-only', // owner initializes the deployment default model
   'desktopFiles/open': 'owner-only', // owner opens or reveals a Host path on the desktop

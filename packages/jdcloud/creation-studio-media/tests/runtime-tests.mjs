@@ -921,6 +921,255 @@ async function seedLegacy(f, input) {
         JSON.stringify({ ...input, tenantId: f.config.tenantId, taskId: data.id, status: 'pending', source,
             fingerprint: hash([input.prompt, input.size, input.referenceIds]) }));
 }
+it('delivers a text-only project video after restart and meters the original task once', async () => {
+    const f = await setup();
+    delete f.project.adoptedPlanId;
+    f.records.delete(f.plan._id);
+    const { projectId, spaceId } = f.input;
+    const scope = { projectId, spaceId };
+    const request = { ...scope, prompt: 'tea leaves', duration: 8 };
+    const billing = createBillingRecorder(f.config, f.auth, async () => '');
+    const task = await f.runtime(billing).run('video/general', request);
+    expect(task).toMatchObject({ requestId: expect.stringMatching(/^[a-f0-9-]{36}$/u), status: 'queued', id: 'task-id' });
+    const payload = JSON.parse(f.provider.mock.calls[0][1].body);
+    expect(payload).toEqual({ model: SEEDANCE_MODELS[0].value, output_format: 'mp4', duration: 8, ratio: '16:9',
+        generate_audio: false, watermark: false, resolution: '720p', content: [{ type: 'text', text: 'tea leaves' }] });
+    const query = { ...scope, requestId: task.requestId };
+    f.records.get(spaceId).points = '0';
+    f.failNextRelation();
+    const runtime = f.runtime(billing);
+    expect(await runtime.run('video/general/refresh', query)).toMatchObject({ status: 'upload_failed', videoUrl: '' });
+    expect(await runtime.run('video/general/list', scope)).toMatchObject([{ requestId: task.requestId, status: 'upload_pending', videoUrl: '' }]);
+    expect(await runtime.run('video/general', { ...request, ...query })).toMatchObject({ status: 'upload_pending', videoUrl: '' });
+    const restored = f.runtime(billing);
+    const result = await restored.run('video/general/refresh', query);
+    expect(result).toMatchObject({ status: 'succeeded', videoUrl: f.config.platformURL + '/api/file/dowloadFile/' + f.config.tenantId + '/' + result.fileId,
+        videoFileId: result.fileId, videoRefId: result.relationId });
+    expect(f.records.get(result.materialId)).toMatchObject({ library: 'project', category: '镜头视频', spaceId, durationSeconds: 8 });
+    expect(f.records.get(result.relationId)).toMatchObject({ purpose: '镜头视频', projectId, spaceId, materialId: result.materialId });
+    expect(await restored.run('video/general', { ...request, ...query })).toMatchObject({ videoUrl: result.videoUrl });
+    expect(await restored.run('video/general/list', scope)).toMatchObject([{ materialId: result.materialId, videoUrl: result.videoUrl }]);
+    expect([...f.records.values()].filter(row => row.usageEventKey)).toMatchObject([{
+        scenario: 'video', modelKey: task.model, videoOutputTokens: 144512, customerCharge: '14.45', deliveryStatus: 'delivered', projectId, spaceId,
+    }]);
+    expect(f.counts()).toEqual({ imageCalls: 0, videoCalls: 1, uploads: 1 });
+});
+
+it('orders project and uploaded images for a custom video model and isolates batch and project receipts', async () => {
+    const f = await setup();
+    const { projectId, spaceId, requestId } = f.input;
+    const fileId = '9'.repeat(24);
+    const preview = f.config.platformURL + '/api/file/previewImage/' + f.config.tenantId + '/';
+    const request = { projectId, spaceId, requestId, prompt: 'move from @图片1 to @图片2', duration: 6, ratio: '9:16',
+        model: SEEDANCE_MODELS[1].value, resolution: '1080p', generateAudio: true, watermark: true, selectedProvider: 'ark',
+        referenceIds: [f.imageReferences[0].relationId], referenceUrls: ['/api/file/dowloadFile/' + f.config.tenantId + '/' + fileId + '?token=private'] };
+    const runtime = f.runtime();
+    await Promise.all([runtime.run('video/general', request), runtime.run('video/general', request)]);
+    const payload = JSON.parse(f.provider.mock.calls.find(([url]) => url.endsWith('/tasks'))[1].body);
+    expect(payload).toEqual({ model: request.model, duration: 6, ratio: '9:16', resolution: '1080p', generate_audio: true, watermark: true,
+        content: [{ type: 'text', text: request.prompt }, ...[f.imageReferences[0].fileId, fileId].map(id =>
+            ({ type: 'image_url', image_url: { url: preview + id }, role: 'reference_image' }))] });
+    expect(f.auth.downloadFileAuthenticated).toHaveBeenCalledTimes(1);
+    expect(await runtime.run('video/general', { ...request, referenceUrls: [preview + fileId] })).toMatchObject({ status: 'queued' });
+    await expect(runtime.run('video/general', { ...request, duration: 7 })).rejects.toMatchObject({ status: 409, requestId });
+    expect(await runtime.run('video/list', f.input)).toEqual([]);
+    await expect(runtime.run('video/refresh', f.input)).rejects.toMatchObject({ status: 404 });
+    expect(f.counts().videoCalls).toBe(1);
+});
+
+it('keeps an uncertain project submission across retries without resending it to the provider', async () => {
+    const f = await setup();
+    const { projectId, spaceId, requestId } = f.input;
+    const query = { projectId, spaceId, requestId };
+    const request = { ...query, prompt: 'scene', duration: 4 };
+    f.provider.mockResolvedValueOnce(Response.json({ error: { message: 'gateway timeout' } }, { status: 504 }));
+    expect(await f.runtime().run('video/general', request)).toMatchObject({ status: 'unknown', requestId });
+    const runtime = f.runtime();
+    expect(await runtime.run('video/general', request)).toMatchObject({ status: 'unknown' });
+    expect(await runtime.run('video/general/refresh', query)).toMatchObject({ status: 'unknown' });
+    expect(f.provider).toHaveBeenCalledTimes(1);
+});
+
+it('rejects invalid project video inputs and stops unauthorized or unfunded calls before provider submission', async () => {
+    const f = await setup();
+    const { projectId, spaceId, requestId } = f.input;
+    const query = { projectId, spaceId, requestId };
+    const request = { ...query, prompt: 'scene', duration: 5 };
+    const runtime = f.runtime(createBillingRecorder(f.config, f.auth, async () => ''));
+    for (const fields of [{ model: 'unknown' }, { prompt: '' }, { requestId: 'short' }, { ratio: '5:7' }, { resolution: '4k' },
+        { model: SEEDANCE_MODELS[1].value, duration: 16 }, { generateAudio: 'false' }, { referenceIds: [null] },
+        { referenceUrls: ['https://other.example/'] }, { prompt: '@图片1' }, { batchId: f.batchId }, { planId: f.plan._id }, { nodeId: 'x' }]) {
+        await expect(runtime.run('video/general', { ...request, ...fields })).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(runtime.run('video/general/refresh', { projectId, spaceId })).rejects.toMatchObject({ status: 400 });
+    await expect(runtime.run('video/general/refresh', query)).rejects.toMatchObject({ status: 404 });
+    await expect(runtime.run('video/tasks', { ...request, videoScope: 'project' })).rejects.toThrow('videoScope');
+    await expect(runtime.run('video/general', { ...request, referenceIds: ['a'.repeat(24)] })).rejects.toThrow('不属于当前项目');
+    await expect(runtime.run('video/general', { ...request, referenceIds: [f.imageReferences[0].relationId],
+        referenceUrls: ['/api/file/previewImage/' + f.config.tenantId + '/' + f.imageReferences[0].fileId] })).rejects.toThrow('重复');
+    f.records.get(spaceId).points = '0';
+    await expect(runtime.run('video/general', request)).rejects.toMatchObject({ status: 402, code: 'creation-studio/insufficient-points' });
+    f.records.get(spaceId).points = null;
+    await expect(runtime.run('video/general', request)).rejects.toMatchObject({ status: 503, code: 'creation-studio/points-unavailable' });
+    f.records.get(spaceId).points = '20';
+    f.project.deletedAt = 1;
+    await expect(runtime.run('video/general', request)).rejects.toMatchObject({ status: 403 });
+    delete f.project.deletedAt;
+    f.denyWrites();
+    await expect(runtime.run('video/general', request)).rejects.toThrow('权限');
+    expect(f.counts().videoCalls).toBe(0);
+    expect([...f.records.values()].filter(row => row.usageEventKey)).toHaveLength(0);
+});
+
+it('generates a project reference with the selected model and resumes upload without a plan or another charge', async () => {
+    const f = await setup();
+    const { projectId, spaceId, requestId } = f.input;
+    delete f.project.adoptedPlanId;
+    f.records.delete(f.plan._id);
+    const model = 'doubao-seedream-5-0-flash-260915';
+    f.priceRows[0].modelKey = model;
+    const request = { projectId, spaceId, requestId, model, prompt: 'product', size: '1536x864',
+        referenceIds: [f.imageReferences[0].relationId] };
+    const billing = createBillingRecorder(f.config, f.auth, async () => '');
+    f.failNextRelation();
+    await expect(f.runtime(billing).run('images/general', request)).rejects.toThrow('relation failed');
+    const runtime = f.runtime(billing);
+    const result = await runtime.run('images/general', request);
+    expect(result).toMatchObject({ needsConfirmation: true, generation: { model, requestId, confirmedAt: '' },
+        imageUrl: `https://platform.example/api/file/previewImage/${f.config.tenantId}/${result.fileId}` });
+    expect(f.records.get(result.materialId)).toMatchObject({ library: 'project', category: '参考图片', spaceId });
+    expect(f.records.get(result.relationId)).toMatchObject({ purpose: '参考图', projectId, spaceId, materialId: result.materialId });
+    expect(JSON.parse(f.provider.mock.calls[0][1].body)).toMatchObject({
+        model, prompt: expect.stringContaining('product'), size: '1536x864',
+        image: [`https://platform.example/api/file/previewImage/${f.config.tenantId}/${f.imageReferences[0].fileId}`],
+    });
+    expect(f.auth.requestAuthenticated.mock.calls.some(([call]) => call.body?._id === f.plan._id)).toBe(false);
+    await expect(runtime.run('images/general', { ...request, prompt: 'other' })).rejects.toThrow('其他参数');
+    expect([...f.records.values()].filter(row => row.usageEventKey)).toMatchObject([
+        { scenario: 'image', modelKey: model, imageCount: 1, deliveryStatus: 'delivered', projectId, spaceId },
+    ]);
+    expect(f.counts()).toEqual({ imageCalls: 1, uploads: 1, videoCalls: 0 });
+});
+
+it('orders project references before fresh uploads and bills all inputs using the returned request ID', async () => {
+    const f = await setup();
+    const { projectId, spaceId } = f.input;
+    const { platformURL, tenantId } = f.config;
+    const fileId = 'b1'.repeat(12);
+    const preview = `${platformURL}/api/file/previewImage/${tenantId}/${fileId}`;
+    Object.assign(f.priceRows[0], { imageInputPerUnitYuan: '0.50', imageFreeInputCount: 1 });
+    const runtime = f.runtime(createBillingRecorder(f.config, f.auth, async () => ''));
+    const request = { projectId, spaceId, prompt: 'poster', size: '1024x1024',
+        referenceIds: [f.imageReferences[0].relationId], referenceUrls: [`${preview}?cache=private-value`] };
+    const first = await runtime.run('images/general', request);
+    const { requestId } = first;
+    expect(first.generation).toMatchObject({ requestId, referenceIds: request.referenceIds, referenceFileIds: [fileId] });
+    expect(JSON.stringify(first)).not.toContain('private-value');
+    expect(JSON.parse(f.provider.mock.calls[0][1].body).image).toEqual([
+        `${platformURL}/api/file/previewImage/${tenantId}/${f.imageReferences[0].fileId}`, preview,
+    ]);
+    expect(first.consumption.credits).toBe('2.50');
+    const retry = await runtime.run('images/general', { ...request, requestId,
+        referenceUrls: [`/api/file/dowloadFile/${tenantId}/${fileId}`] });
+    expect(retry.materialId).toBe(first.materialId);
+    await expect(runtime.run('images/general', { ...request, requestId, referenceUrls: [] })).rejects.toThrow('其他参数');
+    expect(f.counts().imageCalls).toBe(1);
+    const next = await runtime.run('images/general', request);
+    expect(next.requestId).not.toBe(requestId);
+    expect(f.counts().imageCalls).toBe(2);
+});
+
+it('rejects foreign, duplicate, oversized lists and unreadable or non-image uploads before generation', async () => {
+    const f = await setup();
+    const { projectId, spaceId } = f.input;
+    const runtime = f.runtime();
+    const request = { projectId, spaceId, prompt: 'poster', size: '1024x1024' };
+    const path = `/api/file/previewImage/${f.config.tenantId}/`;
+    const preview = path + '3'.repeat(24);
+    await expect(runtime.run('images/generate', { ...f.input, ...request, referenceIds: [], referenceUrls: [preview] }))
+        .rejects.toThrow('images/general');
+    for (const referenceUrls of [null, [42], [`https://foreign.example${preview}`], [`https://user@platform.example${preview}`],
+        [preview.replace(f.config.tenantId, '9'.repeat(24))], [path + 'bad'], ['/api/oauth/currentUser'],
+        [preview, preview.replace('previewImage', 'dowloadFile')], Array(11).fill(preview)]) {
+        await expect(runtime.run('images/general', { ...request, referenceUrls })).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(runtime.run('images/general', { ...request, referenceIds: [f.imageReferences[0].relationId],
+        referenceUrls: [path + f.imageReferences[0].fileId] })).rejects.toThrow('不能重复');
+    expect(f.auth.downloadFileAuthenticated).not.toHaveBeenCalled();
+    f.auth.downloadFileAuthenticated.mockResolvedValueOnce(new Response('denied', { status: 403 }))
+        .mockResolvedValueOnce(new Response('not a real image', { headers: { 'content-type': 'image/png' } }));
+    await expect(runtime.run('images/general', { ...request, referenceUrls: [preview] })).rejects.toMatchObject({ status: 403 });
+    await expect(runtime.run('images/general', { ...request, referenceUrls: [preview] })).rejects.toThrow('PNG');
+    expect(f.provider).not.toHaveBeenCalled();
+});
+
+it('recovers a direct upload edit by the generated ID and keeps its original distinct from text-to-image', async () => {
+    const f = await setup();
+    const { projectId, spaceId } = f.input;
+    const runtime = f.runtime();
+    const request = { projectId, spaceId, prompt: 'poster', size: '1024x1024',
+        referenceUrls: [`/api/file/dowloadFile/${f.config.tenantId}/${'8'.repeat(24)}`] };
+    f.failNextRelation();
+    const failure = await runtime.run('images/general', request).catch(error => error);
+    expect(failure.message).toBe('relation failed');
+    expect(failure.requestId).toMatch(/^[0-9a-f-]{36}$/u);
+    const image = await runtime.run('images/general', { ...request, requestId: failure.requestId });
+    expect(f.counts().imageCalls).toBe(1);
+    const { createOriginalImageReader } = await import('../src/original-images.mjs');
+    const original = await createOriginalImageReader(f.config)(f.input, 'poster', f.records.get(image.materialId), image.materialId);
+    expect(original).toEqual({ url: originalImageUrl });
+});
+
+it('isolates project images from planless remake receipts with the same request ID', async () => {
+    const f = await setup();
+    const { projectId, spaceId, requestId } = f.input;
+    delete f.project.adoptedPlanId;
+    f.project.specification = JSON.stringify({ videoRemake: { version: 1, sourceRefId: f.imageReferences[0].relationId } });
+    const billing = createBillingRecorder(f.config, f.auth, async () => '');
+    const runtime = f.runtime(billing);
+    const request = { projectId, spaceId, requestId, prompt: 'poster', size: '1024x1024' };
+    const [first, second] = await Promise.all([runtime.run('images/general', request), runtime.run('images/general', request)]);
+    expect(first.materialId).toBe(second.materialId);
+    expect(first.generation).toMatchObject({ model: f.config.imageModel, referenceIds: [] });
+    expect(await runtime.run('images/list', { projectId, spaceId })).toEqual([]);
+    await runtime.run('images/tasks', { ...request, prompt: 'remake', referenceIds: [] });
+    await runtime.close();
+    const remake = await f.runtime(billing).run('images/refresh', { projectId, spaceId, requestId });
+    expect(remake.status).toBe('succeeded');
+    expect(remake.result.materialId).not.toBe(first.materialId);
+    expect(f.counts()).toEqual({ imageCalls: 2, uploads: 2, videoCalls: 0 });
+    expect([...f.records.values()].filter(row => row.usageEventKey)).toHaveLength(2);
+});
+
+it('checks the project, role, references, points and write grants independently of storyboard approval', async () => {
+    const f = await setup();
+    const { projectId, spaceId, requestId } = f.input;
+    const billing = createBillingRecorder(f.config, f.auth, async () => '');
+    const runtime = f.runtime(billing);
+    const request = { projectId, spaceId, requestId, prompt: 'poster', size: '1024x1024' };
+    for (const fields of [{ model: 'invalid' }, { prompt: ' ' }, { size: ['1024x1024'] }, { referenceIds: null },
+        { requestId: '' }, { projectId: '' }, { nodeId: 'node' }, { planId: f.plan._id }, { image: 'https://other.example/' }]) {
+        await expect(runtime.run('images/general', { ...request, ...fields })).rejects.toMatchObject({ status: 400 });
+    }
+    await expect(runtime.run('images/tasks', { ...request, imageScope: 'project', referenceIds: [] })).rejects.toThrow('imageScope');
+    await expect(f.runtime().run('images/tasks', { ...request, referenceIds: [] })).rejects.toThrow('采纳方案');
+    await expect(runtime.run('images/general', { ...request, referenceIds: ['1'.repeat(24)] })).rejects.toThrow('参考图');
+    f.project.deletedAt = 1;
+    await expect(runtime.run('images/general', request)).rejects.toMatchObject({ status: 403 });
+    delete f.project.deletedAt;
+    const space = f.records.get(spaceId);
+    space.ownerUserId = 'other';
+    await expect(runtime.run('images/general', request)).rejects.toThrow('不能访问');
+    await expect(f.runtime().run('images/general', request)).rejects.toThrow('角色');
+    expect([...f.records.values()].filter(row => row.usageEventKey)).toEqual([]);
+    space.ownerUserId = 'owner';
+    space.points = '0';
+    await expect(runtime.run('images/general', request)).rejects.toThrow('积分不足');
+    f.denyWrites();
+    await expect(runtime.run('images/general', request)).rejects.toThrow('权限');
+    expect(f.provider).not.toHaveBeenCalled();
+});
+
 it('returns only uploaded image references, keeps pending review, and resumes partial uploads across Host restarts', async () => {
     const f = await setup();
     const request = { ...f.input, prompt: 'product', size: '1024x1024', referenceIds: [f.imageReferences[0].relationId] };

@@ -14,6 +14,7 @@ import Include, { applyEntryPatches, parseEntryYaml, type PatchOptions } from '@
 import Loader from '@deepseek-ai/cordis-plugin-loader'
 import * as ExternalApi from '@deepseek-ai/dsh-api-external'
 import * as Media from '@deepseek-ai/dsh-creation-studio-media'
+import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import AgentRegistry, { agentEvents, type Agent } from '../../../core/agent/src/index.ts'
 import { createInboxStub, createUnpublishedSession, MemorySessionDataService } from '../../../test-support/agent-loop-testkit/src/index.ts'
 import { createAssistantMessage, createUserMessage, ToolCallId } from '../../../llm/llm/src/index.ts'
@@ -114,7 +115,10 @@ async function bootComposition(fetcher?: typeof fetch, externalApi = false, medi
 
   ctx = new Context()
   ctx.baseUrl = pathToFileURL(directory).href + '/'
-  ctx.provide('attachments', { readImage: () => Promise.reject(new Error('unused')) } as never)
+  ctx.provide('attachments', {
+    readImage: () => Promise.reject(new Error('unused')),
+    saveImage: async () => ({ width: 1024, height: 1024 }),
+  } as never)
   // The existing UI composition needs only a route registry; the external API test uses a real listener.
   if (!externalApi) ctx.provide('webServer', { register: () => () => {} } as never)
   await ctx.plugin(MemorySessionDataService)
@@ -250,6 +254,13 @@ describe('JDCloud login through a real Loader composition', () => {
 
   it('loads media tools and authenticated routes from the JDCloud bundle and removes them on unload', async () => {
     const tenantId = 'a'.repeat(24)
+    const projectId = 'b'.repeat(24)
+    const spaceId = 'c'.repeat(24)
+    const materialMenu = '6ad81c871f280486bb45ac43'
+    const relationMenu = '6ad81c871f280486bb45ac45'
+    const model = 'doubao-seedream-5-0-flash-260915'
+    const preview = `/api/file/previewImage/${tenantId}/${'4'.repeat(24)}`
+    const upload = `/api/file/dowloadFile/${tenantId}/${'5'.repeat(24)}`
     const usageRows: Record<string, unknown>[] = []
     const fetcher = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(input instanceof Request ? input.url : String(input))
@@ -257,9 +268,37 @@ describe('JDCloud login through a real Loader composition', () => {
       if (url.pathname === '/api/system/corp/getCorpList')
         return json({ corpId: tenantId, corpList: [{ corpId: tenantId, corpName: 'Media' }], joinCorpList: [] })
       if (url.pathname === '/api/oauth/currentUser')
-        return json({ userInfo: { id: 'media-user', corpId: tenantId }, userPermission: {} })
+        return json({ userInfo: { id: 'media-user', corpId: tenantId }, userPermission: {},
+          menuList: [materialMenu, relationMenu].map(id => ({ id, fullName: id, type: 3, agentPermissions: ['addData'] })) })
+      if (url.pathname === '/api/visualdev/form/info' && body._id === projectId)
+        return json({ _id: projectId, spaceId })
       if (url.pathname === '/api/visualdev/form/info')
-        return json({ _id: 'c'.repeat(24), ownerUserId: 'media-user', status: 'active' })
+        return json({ _id: spaceId, ownerUserId: 'media-user', status: 'active', points: '20' })
+      if (url.pathname === upload) {
+        expect(new Headers(init?.headers).get('authorization')).toBe('media-token')
+        return new Response(Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl6VZkAAAAASUVORK5CYII=', 'base64'))
+      }
+      if (url.pathname === '/api/v3/images/generations') {
+        expect(body).toMatchObject({ model, size: '1024x1024' })
+        expect(body.image).toEqual([`https://kindoucloud.com/api/file/previewImage/${tenantId}/${'5'.repeat(24)}`])
+        expect(body.prompt).toContain('scene')
+        return Response.json({ data: [{ url: 'https://result.volces.com/scene.png' }] })
+      }
+      if (url.href === 'https://result.volces.com/scene.png')
+        return new Response('fixture', { headers: { 'content-type': 'image/png' } })
+      if (url.pathname === '/api/v3/contents/generations/tasks') {
+        expect(body).toMatchObject({ duration: 5, model: 'doubao-seedance-2-5-260628', content: [{ type: 'text', text: 'scene' }] })
+        return Response.json({ id: 'general-video' })
+      }
+      if (url.pathname === '/api/v3/contents/generations/tasks/general-video')
+        return Response.json({ status: 'succeeded', content: { video_url: 'https://result.volces.com/scene.mp4' },
+          usage: { completion_tokens: 100, total_tokens: 100 } })
+      if (url.href === 'https://result.volces.com/scene.mp4')
+        return new Response(Buffer.from('0000ftypisom-video-bytes'), { headers: { 'content-type': 'video/mp4' } })
+      if (url.pathname === '/api/file/uploader') {
+        expect(init?.body).toBeInstanceOf(FormData)
+        return json({ url: preview })
+      }
       if (url.pathname === '/api/visualdev/form/list') {
         if (body.menuId === '6ad81c871f280486bb45ac59') return json({ list: [{
           _id: 'd'.repeat(24), scenario: 'agent', provider: 'deepseek-official', modelKey: 'deepseek-flash',
@@ -271,6 +310,8 @@ describe('JDCloud login through a real Loader composition', () => {
       }
       if (url.pathname === '/api/visualdev/form/create') {
         expect(init?.method).toBe('POST')
+        if (body.menuId === materialMenu) return json('1'.repeat(24))
+        if (body.menuId === relationMenu) return json('2'.repeat(24))
         expect(body.menuId).toBe('6ad81c871f280486bb45ac5b')
         const payload = JSON.parse(String(body.data)) as Record<string, unknown>
         const row: Record<string, unknown> = { _id: `${'f'.repeat(23)}${usageRows.length}`, ...payload }
@@ -297,7 +338,8 @@ describe('JDCloud login through a real Loader composition', () => {
     }
     // Only the remote platform is mocked; the listener, Loader, auth, and registry are real.
     expect((await localFetch(address, { method: 'POST' })).status).toBe(401)
-    for (const operation of ['images/tasks', 'images/refresh', 'images/list', 'billing/list', 'billing/sync',
+    for (const operation of ['images/general', 'images/tasks', 'images/refresh', 'images/list', 'billing/list', 'billing/sync',
+      'video/general', 'video/general/refresh', 'video/general/list',
       'white-background/tasks', 'white-background/refresh', 'white-background/list']) {
       const route = address.replace(/config$/u, operation)
       expect((await localFetch(route, { method: 'POST' })).status).toBe(401)
@@ -309,6 +351,21 @@ describe('JDCloud login through a real Loader composition', () => {
       code: 200,
       data: { image: { model: 'doubao-seedream-5-0-pro-260628' }, video: { model: 'doubao-seedance-2-5-260628' } },
     })
+    const invalidImage = await localFetch(address.replace(/config$/u, 'images/general'), {
+      method: 'POST', headers, body: JSON.stringify({
+        projectId: 'b'.repeat(24), spaceId: 'c'.repeat(24), requestId: 'general-test', prompt: 'scene',
+        model: 'unknown', size: '1024x1024',
+      }),
+    })
+    expect(invalidImage.status).toBe(400)
+    expect(await invalidImage.text()).toContain('通用生图')
+    const invalidVideo = await localFetch(address.replace(/config$/u, 'video/general'), {
+      method: 'POST', headers, body: JSON.stringify({
+        projectId: 'b'.repeat(24), spaceId: 'c'.repeat(24), prompt: 'scene', duration: 3,
+      }),
+    })
+    expect(invalidVideo.status).toBe(400)
+    expect(await invalidVideo.json()).toMatchObject({ errorCode: 'video/invalid-request', submissionState: 'not-submitted' })
     const batch = await localFetch(address.replace(/config$/u, 'images/refresh'), {
       method: 'POST', headers, body: JSON.stringify({ taskIds: [] }),
     })
@@ -351,11 +408,41 @@ describe('JDCloud login through a real Loader composition', () => {
     expect(usageRows).toHaveLength(1)
     expect(usageRows[0]).toMatchObject({ initiatedByUserId: 'media-user', spaceId: 'c'.repeat(24),
       scenario: 'agent', chargeStatus: 'settled', billingMode: 'metered' })
+    await context.credentials.set(credentialRef('ARK_API_KEY'), 'fixture-ark')
+    const generalRoute = address.replace(/config$/u, 'images/general')
+    const image = await localFetch(generalRoute, {
+      method: 'POST', headers, body: JSON.stringify({
+        projectId, spaceId, model, prompt: 'scene', size: '1024x1024', referenceUrls: [upload],
+      }),
+    })
+    const generated = await image.json() as { data: { requestId: string } }
+    expect(image.status, JSON.stringify(generated)).toBe(200)
+    expect(generated).toMatchObject({ code: 200, data: {
+      imageUrl: `https://kindoucloud.com${preview}`, materialId: '1'.repeat(24), relationId: '2'.repeat(24),
+      needsConfirmation: true, generation: { model, referenceIds: [], referenceFileIds: ['5'.repeat(24)] },
+    } })
+    expect(generated.data.requestId).toMatch(/^[0-9a-f-]{36}$/u)
+    const videoRoute = address.replace(/config$/u, 'video/general')
+    const video = await localFetch(videoRoute, {
+      method: 'POST', headers, body: JSON.stringify({ projectId, spaceId, prompt: 'scene', duration: 5 }),
+    })
+    const submitted = await video.json() as { data: { requestId: string } }
+    expect(submitted).toMatchObject({ code: 200, data: { status: 'queued' } })
+    expect(submitted.data.requestId).toMatch(/^[0-9a-f-]{36}$/u)
+    const refreshed = await localFetch(`${videoRoute}/refresh`, {
+      method: 'POST', headers, body: JSON.stringify({ projectId, spaceId, requestId: submitted.data.requestId }),
+    })
+    expect(await refreshed.json()).toMatchObject({ code: 200, data: {
+      status: 'succeeded', materialId: '1'.repeat(24), relationId: '2'.repeat(24),
+      videoUrl: `https://kindoucloud.com${preview.replace('previewImage', 'dowloadFile')}`,
+    } })
     const entry = [...context.loader.entries()].find(row => row.options.name === '@deepseek-ai/dsh-creation-studio-media')
     expect(entry?.fiber).toBeDefined()
     await entry!.fiber!.dispose()
     expect(context.tools.getAll().some(schema => schema.name.startsWith('creation_studio_'))).toBe(false)
     expect((await localFetch(address, { method: 'POST', headers })).status).toBe(404)
+    expect((await localFetch(generalRoute, { method: 'POST', headers })).status).toBe(404)
+    expect((await localFetch(videoRoute, { method: 'POST', headers })).status).toBe(404)
   })
 
   it('activates the foundation services, Host controller, low-code tools, and login UI node half', async () => {
@@ -488,7 +575,7 @@ describe('JDCloud login through a real Loader composition', () => {
               id: 'user-1',
               corpId: 'corp-current',
               departmentId: ['department-1'],
-              roleId: [],
+              roleId: null,
             },
             userPermission: { systemAdministrator: true },
             menuList: [

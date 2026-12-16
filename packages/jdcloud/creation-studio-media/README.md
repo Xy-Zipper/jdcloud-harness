@@ -44,6 +44,50 @@ Store Ark API keys and Jimeng AK/SK in the private account table. Set `CREATION_
 
 The frontend continues to proxy `/harness-api` to Harness. Its authenticated media routes retain `/api/external/v1/creation-studio/media/*`; the gateway needs a read timeout above 420 seconds. Missing provider keys leave Harness startup available and report generation as unconfigured.
 
+**General project images.** Send `POST /api/external/v1/creation-studio/media/images/general` with `Authorization: Bearer <token>`, `X-Tenant-Id`, `X-JDCloud-Base-Url`, and `Content-Type: application/json`. An owner, active admin, or editor with permission to create materials and project references can generate one image in a saved project. This operation requires positive space points and works before a plan exists. Omit plan and node fields.
+
+```json
+{
+  "projectId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+  "spaceId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+  "model": "doubao-seedream-5-0-flash-260915",
+  "prompt": "A ceramic teapot in soft window light",
+  "size": "1536x864",
+  "referenceIds": [],
+  "referenceUrls": ["/api/file/dowloadFile/cccccccccccccccccccccccc/dddddddddddddddddddddddd"]
+}
+```
+
+Replace the example IDs with the project's and space's 24-digit hexadecimal IDs and the example URL with the upload response's `url`. The nonblank `prompt` accepts up to 32,000 characters. Choose an explicit `size` from [IMAGE_SIZES](src/image-generation.mjs) and a Seedream model from `config` → `image.models`. Omitting `model` selects `imageModel`.
+
+The provider receives project relation IDs from `referenceIds` as images first, followed by uploads from `referenceUrls` in array order, up to ten images total. Omit both arrays for text-to-image. Uploads can use root-relative or absolute `/api/file/dowloadFile/{tenantId}/{fileId}` or `/api/file/previewImage/{tenantId}/{fileId}` URLs on the configured platform. The Host checks tenant, caller access and PNG, JPEG or WebP file signatures. The provider must be able to read the preview without login or query parameters.
+
+The synchronous response includes `data.requestId`, `imageUrl`, `fileId`, `materialId`, `relationId`, `generation.model` and `needsConfirmation`. The image enters the project library as a reference pending review. Storyboard selections stay unchanged. Omitting `requestId` creates a new ID on every call. For automatic retries, generate an ID of 8–100 ASCII letters, digits or hyphens before the first call and reuse it with the same parameters. If an error returns `requestId`, reuse it to resume. If a timeout leaves the paid outcome unknown and no ID is available, check the provider record before resubmitting.
+
+**General project videos.** Send `POST /api/external/v1/creation-studio/media/video/general` with the same headers and permissions as general images. Supply `projectId`, `spaceId`, `prompt` and the integer `duration` in seconds. Omit plan, node and batch fields.
+
+```json
+{
+  "projectId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+  "spaceId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+  "model": "doubao-seedance-2-5-260628",
+  "prompt": "Steam rises slowly from a ceramic teapot",
+  "duration": 6,
+  "ratio": "16:9",
+  "resolution": "720p",
+  "generateAudio": false,
+  "watermark": false,
+  "referenceIds": [],
+  "referenceUrls": []
+}
+```
+
+The example shows text-to-video with the defaults. Select a model from `config` → `video.models`, optionally set `selectedProvider` from `video.availableProviders` and pass `expectedProvider` to check the quoted provider. Seedance 2.5 accepts 4–30 seconds and up to 30 images. The 2.0 series accepts 4–15 seconds and up to nine images. See [Seedance settings](src/seedance-request.mjs) for ratios and resolutions. Prompts accept up to 32,000 characters. For image-to-video, follow the general image rules for `referenceIds` and `referenceUrls` ordering and URLs. Refer to the first image as `@图片1`. Confirm generated project images first.
+
+Submission returns `data.requestId` and the task status. The same ID rules apply as for general images. Changing parameters under an existing ID returns 409. POST `projectId`, `spaceId` and `requestId` to `video/general/refresh` under the same prefix. Keep polling while the status is `queued`, `running`, `submitting` or `upload_pending`. Refresh saves the finished video in the project's shot video library and returns `status=succeeded`, `videoUrl`, `materialId`, `relationId` and `fileId`. After `upload_failed`, retry refresh with the same ID. For `unknown`, check the provider record first. POST the project and space IDs to the read-only `video/general/list` to recover task IDs.
+
+New submissions require positive space points. The check reserves no estimated fee. Insufficient points return 402 and an unreadable balance returns 503. Billing uses the original task's provider usage and delivery status. Polling and upload recovery reuse that task.
+
 Requirement `specification.durationMode` selects `fixed` or `estimated`; an absent field retains fixed behavior. Fixed scripts match the confirmed plan duration. Estimated plans and scripts may have different actual durations, each at least four seconds and no longer than the requirement's selected duration. Generation uses the confirmed script timing. Deploy the matching frontend, stage Skill ZIP files, and Host together.
 
 Creation Studio project creation through `jdcloud_lowcode_create` reads the target team's current `points` field before each execution. Zero or negative points deny creation with `creation-studio/insufficient-points` and ask the user to recharge; positive fractional points are accepted. Missing or malformed points, unavailable platform reads, inactive spaces, or changed accounts deny creation with `creation-studio/points-unavailable`. The caller must own the space or be an active administrator or editor. Retrying reads again after a recharge. This check does not debit or reserve points and does not restrict updates to existing projects.

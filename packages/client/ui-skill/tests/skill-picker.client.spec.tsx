@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { makeTranslate } from '@deepseek-ai/dsh-client-test-runtime'
 import type { InputActions } from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {
-  SkillInstallFile,
+  SkillInstallContent,
   SkillInstallScope,
   SkillManagedEntry,
   SkillManagedScope,
@@ -49,7 +49,7 @@ function setup(options: {
   readonly inputActions?: InputActions
   readonly installSkill?: (
     scope: SkillInstallScope,
-    files: readonly SkillInstallFile[],
+    content: SkillInstallContent,
   ) => Promise<SkillInstallOutcome>
   readonly deleteSkill?: (scope: SkillManagedScope, name: string) => Promise<SkillDeleteOutcome>
   readonly loadCatalog?: () => Promise<{
@@ -61,11 +61,11 @@ function setup(options: {
   const inputActions = options.inputActions ?? actions()
   const installSkill = options.installSkill ?? vi.fn(async (
     _scope: SkillInstallScope,
-    files: readonly SkillInstallFile[],
+    content: SkillInstallContent,
   ): Promise<SkillInstallOutcome> => ({
     ok: true as const,
     skill: {
-      name: atob(files.find(file => file.path === 'SKILL.md')?.contentBase64 ?? '').includes('name: imported-skill')
+      name: atob(content.files?.find(file => file.path === 'SKILL.md')?.contentBase64 ?? '').includes('name: imported-skill')
         ? 'imported-skill'
         : 'workspace-helper',
       description: '自定义技能',
@@ -164,7 +164,7 @@ describe('SkillPickerView', () => {
   it('imports every selected folder file with its relative path and exact bytes', async () => {
     const installSkill = vi.fn(async (
       _scope: SkillInstallScope,
-      _files: readonly SkillInstallFile[],
+      _content: SkillInstallContent,
     ): Promise<SkillInstallOutcome> => ({
       ok: true,
       skill: { name: 'imported-skill', description: '导入技能', modelInvocable: true },
@@ -178,12 +178,12 @@ describe('SkillPickerView', () => {
     expect(input).not.toBeNull()
     fireEvent.change(input!, { target: { files: [skill, asset] } })
 
-    expect(await screen.findByText('已读取 2 个文件')).toBeDefined()
+    expect(await screen.findByText('已选 1 个技能包')).toBeDefined()
     fireEvent.click(screen.getByRole('button', { name: '导入技能' }))
     await waitFor(() => {
       expect(installSkill).toHaveBeenCalledOnce()
       expect(installSkill.mock.calls[0]?.[0]).toBe('personal')
-      const files = installSkill.mock.calls[0]?.[1]
+      const files = installSkill.mock.calls[0]?.[1].files
       expect(files?.map(file => file.path)).toEqual(['SKILL.md', 'assets/icon.png'])
       expect(decodeBase64Text(files?.[0]?.contentBase64 ?? '')).toBe(content)
       expect(Uint8Array.from(atob(files?.[1]?.contentBase64 ?? ''), character => character.charCodeAt(0)))
@@ -200,16 +200,16 @@ describe('SkillPickerView', () => {
       target: { files: [folderFile('incomplete/references/guide.md', 'guide')] },
     })
 
-    expect((await screen.findByRole('alert')).textContent).toBe('文件夹根目录缺少 SKILL.md')
+    expect((await screen.findByRole('alert')).textContent).toBe('所选文件夹中没有找到包含 SKILL.md 的技能包')
     expect(screen.getByRole('button', { name: '导入技能' }).hasAttribute('disabled')).toBe(true)
     expect(installSkill).not.toHaveBeenCalled()
   })
 
-  it('keeps the manager open and explains a same-name refusal', async () => {
+  it('keeps the manager open and keeps the rejected package available to retry', async () => {
     setup({
-      installSkill: vi.fn(async () => ({
-        ok: false as const,
-        error: { code: 'skill/already-exists' },
+      installSkill: vi.fn(async (): Promise<SkillInstallOutcome> => ({
+        ok: false,
+        error: { code: 'skill/invalid', reason: 'frontmatter' },
       })),
     })
     await openManager()
@@ -218,17 +218,119 @@ describe('SkillPickerView', () => {
     fireEvent.change(input!, {
       target: { files: [folderFile('code-review/SKILL.md', '---\nname: code-review\ndescription: 重复技能\n---\n')] },
     })
-    await within(dialog).findByText('已读取 1 个文件')
+    await within(dialog).findByText('已选 1 个技能包')
     fireEvent.click(within(dialog).getByRole('button', { name: '导入技能' }))
 
-    expect((await within(dialog).findByRole('alert')).textContent).toContain('同名技能已存在，不会覆盖原文件')
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('code-review：SKILL.md 需要有效的 YAML 元数据')
     expect(screen.getByRole('dialog', { name: '技能管理' })).toBeDefined()
+  })
+
+  it('submits ZIP packages together and retries only the failed upload', async () => {
+    const installSkill = vi.fn<(scope: SkillInstallScope, content: SkillInstallContent) => Promise<SkillInstallOutcome>>()
+      .mockResolvedValueOnce({
+        ok: true, skill: { name: 'updated-skill', description: '更新后的技能', modelInvocable: true },
+      })
+      .mockResolvedValueOnce({ ok: false, error: { code: 'skill/invalid', reason: 'invalid-archive' } })
+      .mockResolvedValueOnce({
+        ok: true, skill: { name: 'retry-skill', description: '重新导入', modelInvocable: true },
+      })
+    setup({ installSkill })
+    await openManager()
+    const dialog = screen.getByRole('dialog', { name: '技能管理' })
+    fireEvent.change(dialog.querySelector('input[accept=".zip"]')!, {
+      target: { files: [folderFile('updated.zip', 'one'), folderFile('retry.zip', 'two')] },
+    })
+    expect(within(dialog).getByText('已选 2 个技能包')).toBeDefined()
+    fireEvent.click(within(dialog).getByRole('button', { name: '导入技能' }))
+
+    expect((await within(dialog).findByRole('alert')).textContent).toContain('retry.zip')
+    expect(within(dialog).getByText('更新后的技能')).toBeDefined()
+    expect(within(dialog).getByText('已选 1 个技能包')).toBeDefined()
+    expect(installSkill.mock.calls).toEqual([
+      ['personal', { archiveBase64: btoa('one') }],
+      ['personal', { archiveBase64: btoa('two') }],
+    ])
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '导入技能' }))
+    await waitFor(() => { expect(screen.queryByRole('dialog', { name: '技能管理' })).toBeNull() })
+    expect(installSkill).toHaveBeenLastCalledWith('personal', { archiveBase64: btoa('two') })
+    expect(installSkill).toHaveBeenCalledTimes(3)
+  })
+
+  it('keeps independently selected folders in one batch and submits the checked packages', async () => {
+    const installSkill = vi.fn<(scope: SkillInstallScope, content: SkillInstallContent) => Promise<SkillInstallOutcome>>()
+      .mockResolvedValue({ ok: true, skill: { name: 'selected-skill', description: '已导入', modelInvocable: true } })
+    setup({ installSkill })
+    await openManager()
+    const dialog = screen.getByRole('dialog', { name: '技能管理' })
+    fireEvent.change(dialog.querySelector('input[webkitdirectory]')!, {
+      target: { files: [
+        folderFile('first/SKILL.md', 'first manifest'),
+        folderFile('first/docs/notes.md', 'first notes'),
+        folderFile('second/SKILL.md', 'second manifest'),
+        folderFile('third/SKILL.md', 'third manifest'),
+      ] },
+    })
+    expect(within(dialog).getByText('已选 3 个技能包')).toBeDefined()
+    fireEvent.click(within(dialog).getByRole('checkbox', { name: 'second' }))
+    expect(within(dialog).getByText('已选 2 个技能包')).toBeDefined()
+    fireEvent.click(within(dialog).getByRole('button', { name: '导入技能' }))
+    await waitFor(() => { expect(installSkill).toHaveBeenCalledTimes(2) })
+    expect(installSkill.mock.calls).toEqual([
+      ['personal', { files: [
+        { path: 'SKILL.md', contentBase64: btoa('first manifest') },
+        { path: 'docs/notes.md', contentBase64: btoa('first notes') },
+      ] }],
+      ['personal', { files: [{ path: 'SKILL.md', contentBase64: btoa('third manifest') }] }],
+    ])
+  })
+
+  it('adds two dragged folders and a ZIP to the same import queue', async () => {
+    setup()
+    await openManager()
+    const fileItem = (name: string) => ({
+      name, isFile: true, isDirectory: false,
+      file: (done: (file: File) => void) => { done(folderFile(name, 'fixture bytes')) },
+    })
+    const directoryItem = (name: string) => ({
+      kind: 'file',
+      webkitGetAsEntry: () => ({
+        name, isDirectory: true, isFile: false,
+        createReader: () => ({
+          readEntries: vi.fn()
+            .mockImplementationOnce((done: (items: ReturnType<typeof fileItem>[]) => void) => { done([fileItem('SKILL.md')]) })
+            .mockImplementation((done: (items: []) => void) => { done([]) }),
+        }),
+      }),
+    })
+    const dialog = screen.getByRole('dialog', { name: '技能管理' })
+    const composerDrop = vi.fn()
+    document.addEventListener('drop', composerDrop)
+    try {
+      fireEvent.drop(within(dialog).getByText('拖入多个技能文件夹或 ZIP 包'), {
+        dataTransfer: {
+          types: ['Files'],
+          items: [
+            directoryItem('dragged-first'),
+            directoryItem('dragged-second'),
+            { kind: 'file', getAsFile: () => folderFile('dragged.zip', 'archive') },
+          ],
+        },
+      })
+      expect(composerDrop).not.toHaveBeenCalled()
+    } finally {
+      document.removeEventListener('drop', composerDrop)
+    }
+    await within(dialog).findByText('已选 3 个技能包')
+    for (const name of ['dragged-first', 'dragged-second', 'dragged.zip']) {
+      expect((within(dialog).getByRole('checkbox', { name }) as HTMLInputElement).checked).toBe(true)
+    }
   })
 
   it('lets administrators choose the shared built-in target', async () => {
     const installSkill = vi.fn(async (
       _scope: SkillInstallScope,
-      _files: readonly SkillInstallFile[],
+      _content: SkillInstallContent,
     ): Promise<SkillInstallOutcome> => ({
       ok: true,
       skill: { name: 'shared-skill', description: '共享技能', modelInvocable: true },
@@ -250,7 +352,7 @@ describe('SkillPickerView', () => {
     fireEvent.change(input!, {
       target: { files: [folderFile('shared-skill/SKILL.md', '---\nname: shared-skill\ndescription: 共享技能\n---\n')] },
     })
-    await screen.findByText('已读取 1 个文件')
+    await screen.findByText('已选 1 个技能包')
     fireEvent.click(screen.getByRole('button', { name: '导入技能' }))
 
     await waitFor(() => { expect(installSkill.mock.calls[0]?.[0]).toBe('built-in') })

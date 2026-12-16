@@ -42,7 +42,51 @@ kind: "package-reference"
 
 方舟 API Key 和即梦 AK/SK 存入私有账号池表。`CREATION_STUDIO_ACCOUNT_POOL_USERNAME` 和 `CREATION_STUDIO_ACCOUNT_POOL_PASSWORD` 使用专用租户账号，仅允许读取租户身份和账号池表；禁止向普通调用者授权该表。Host 登录固定租户，Token 只缓存在内存中；遇到 HTTP 401 或平台600/601/602时，并发请求共用一次重新登录，再重试原只读请求一次。权限和密码失败不循环重试或回退，凭据变化后替换登录缓存。Compose 将账号密码传入容器。两项均未配置时仍可使用可选的历史 `CREATION_STUDIO_ACCOUNT_POOL_TOKEN`。完全未配置读取凭据时，以 `ENV-ARK`、`ENV-JIMENG` 编号保留历史单密钥部署；已配置但不可读或为空的账号池不会回退。`GPT_IMAGE_API_KEY` 仅在旧 GPT 任务仍需恢复时保留。更新的造物片场 Skill ZIP 仍通过 Skill 管理单独安装。
 
-前端继续将 `/harness-api` 代理到 Harness。认证后的媒体接口保持 `/api/external/v 1/creation-studio/media/*`，网关读取超时需超过420秒。缺少供应商密钥不阻止 Harness 启动，生成配置会显示为未配置。
+前端继续将 `/harness-api` 代理到 Harness。认证后的媒体接口保持 `/api/external/v1/creation-studio/media/*`，网关读取超时需超过420秒。缺少供应商密钥不阻止 Harness 启动，生成配置会显示为未配置。
+
+**项目通用生图**。调用 `POST /api/external/v1/creation-studio/media/images/general`，请求头包含 `Authorization: Bearer <token>`、`X-Tenant-Id`、`X-JDCloud-Base-Url` 和 `Content-Type: application/json`。空间所有者、生效的管理员或编辑者拥有创建素材和项目引用的权限，且空间积分为正时，可在已保存的项目中生成单张图片。无需先创建方案，请勿传入方案或节点字段。
+
+```json
+{
+  "projectId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+  "spaceId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+  "model": "doubao-seedream-5-0-flash-260915",
+  "prompt": "A ceramic teapot in soft window light",
+  "size": "1536x864",
+  "referenceIds": [],
+  "referenceUrls": ["/api/file/dowloadFile/cccccccccccccccccccccccc/dddddddddddddddddddddddd"]
+}
+```
+
+请将示例中的项目和空间 ID 替换为实际的 24 位十六进制 ID，图片地址替换为低代码上传接口返回的 `url`。`prompt` 不能为空，最多 32,000 个字符。`size` 必须使用 [IMAGE_SIZES](src/image-generation.mjs) 中的尺寸。`model` 取自 `config` 返回的 `image.models`，省略时使用 `imageModel`。
+
+模型先按 `referenceIds` 中的项目素材引用 ID 顺序接收参考图，再按 `referenceUrls` 中的顺序接收上传图片，合计最多 10 张。文生图可省略两个数组。上传图片支持当前平台的绝对地址或以 `/api/file/dowloadFile/{tenantId}/{fileId}`、`/api/file/previewImage/{tenantId}/{fileId}` 表示的相对地址。Host 核对租户、当前账号的文件读取权限和 PNG、JPEG 或 WebP 文件头。供应商须能在没有登录信息和查询参数的情况下读取预览图。
+
+接口同步返回 `data.requestId`、`imageUrl`、`fileId`、`materialId`、`relationId`、`generation.model` 和 `needsConfirmation`。图片以待确认的参考图存入项目素材库，已有分镜选图保持不变。省略 `requestId` 时，每次调用都会生成新编号。需要自动重试时，调用方应在首次提交前生成由 8 至 100 个英文字母、数字或连字符组成的编号，重试时复用编号和原参数。若错误响应中包含 `requestId`，可沿用该编号恢复。超时后未取得编号且付费结果未知时，请先核对供应商记录再提交。
+
+**项目通用视频**。使用与通用生图相同的请求头和权限调用 `POST /api/external/v1/creation-studio/media/video/general`。必填字段为 `projectId`、`spaceId`、`prompt` 和整数秒数 `duration`。请勿传入方案、节点或批次字段。
+
+```json
+{
+  "projectId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+  "spaceId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+  "model": "doubao-seedance-2-5-260628",
+  "prompt": "Steam rises slowly from a ceramic teapot",
+  "duration": 6,
+  "ratio": "16:9",
+  "resolution": "720p",
+  "generateAudio": false,
+  "watermark": false,
+  "referenceIds": [],
+  "referenceUrls": []
+}
+```
+
+示例展示了文生视频及默认参数。可从 `config` 的 `video.models` 选择模型，按 `video.availableProviders` 指定可选的 `selectedProvider`，并用 `expectedProvider` 核对报价对应的供应商。Seedance 2.5 支持 4 至 30 秒、最多 30 张参考图，2.0 系列支持 4 至 15 秒、最多 9 张参考图。画幅和分辨率见 [Seedance 参数](src/seedance-request.mjs)。提示词最长 32,000 个字符。图生视频沿用通用生图的 `referenceIds` 和 `referenceUrls` 顺序及地址规则，可在提示词中使用 `@图片1`。项目生成图需先确认。
+
+提交返回 `data.requestId` 和任务状态。编号规则与通用生图相同，同一编号更改参数返回 409。使用相同前缀向 `video/general/refresh` 发送 POST 请求，传入 `projectId`、`spaceId` 和 `requestId`。遇到 `queued`、`running`、`submitting` 或 `upload_pending` 时继续查询。查询会将成功的视频存入项目素材库的“镜头视频”分类，返回 `status=succeeded`、`videoUrl`、`materialId`、`relationId` 和 `fileId`。遇到 `upload_failed` 时用原编号重试查询。若状态为 `unknown`，先核对供应商记录。向 `video/general/list` 发送包含项目和空间 ID 的 POST 请求可找回任务编号，列表只读。
+
+新任务要求空间积分大于零，不预扣或冻结预计费用。积分不足返回 402，余额无法确认返回 503。视频按原任务的供应商用量和交付状态计费。查询和恢复上传无需再次付费提交。
 
 需求的 `specification.durationMode` 可选 `fixed` 或 `estimated`，缺省沿用固定模式。固定模式下脚本与已确认方案时长一致。预计模式下方案与脚本可采用不同的实际时长，均至少4秒且不超过需求选定时长。生成沿用已确认脚本的时间安排。前端、阶段 Skill ZIP 与 Host 须配套部署。
 

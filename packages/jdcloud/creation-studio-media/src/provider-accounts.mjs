@@ -130,8 +130,8 @@ export function createProviderAccountPool(config, auth, keys, fetcher = fetch) {
           for (const receipt of receipts.filter(item => open.has(item.status)))
             loads.set(receipt.providerAccountId, (loads.get(receipt.providerAccountId) || 0) + 1)
           // Seedance needs all text-to-image originals in one edit to come from the same Ark account.
-          const remakeAccount = kind === 'ark' && input.scenario === 'image' && input.planId === undefined
-            ? receipts.find(receipt => receipt.provider === kind && receipt.scenario === 'image' && receipt.planId === undefined
+          const remakeAccount = kind === 'ark' && input.scenario === 'image' && input.planId === undefined && input.imageScope !== 'project'
+            ? receipts.find(receipt => receipt.provider === kind && receipt.scenario === 'image' && receipt.planId === undefined && receipt.imageScope !== 'project'
               && receipt.projectId === input.projectId && receipt.spaceId === input.spaceId
               && (open.has(receipt.status) || receipt.status === 'succeeded' || receipt.status === 'unknown'))?.providerAccountId
             : undefined
@@ -157,7 +157,7 @@ export function createProviderAccountPool(config, auth, keys, fetcher = fetch) {
             providerLeaseId: digest([kind, input.spaceId, input.projectId, input.planId, input.requestId, randomUUID()]),
             providerAccountId: account._id, providerAccountRef: account.accountCode, provider: kind,
             scenario: input.scenario, model: input.model, requestId: input.requestId,
-            projectId: input.projectId, planId: input.planId, spaceId: input.spaceId,
+            projectId: input.projectId, planId: input.planId, spaceId: input.spaceId, imageScope: input.imageScope,
             initiatedByUserId: user.userInfo.id, createdAt: new Date().toISOString(), status: 'reserved',
           }
           await persist(receipt)

@@ -294,16 +294,24 @@
 
 .managedSection {
   display: flex;
+  flex: 1 1 180px;
+  flex-direction: column;
+  gap: 6px;
+  min-height: 112px;
+}
+
+.managedList {
+  display: flex;
   flex: 1;
   flex-direction: column;
   gap: 6px;
-  min-height: 80px;
+  min-height: 0;
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding-inline-end: 4px;
+  padding: 2px 6px 4px 2px;
 }
 
-.managedSection > * {
+.managedList > * {
   flex: none;
 }
 
@@ -382,8 +390,8 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
-  min-height: 176px;
-  padding: 20px;
+  min-height: 132px;
+  padding: 14px;
   border: 0.5px dashed var(--dsw-alias-border-l3);
   border-radius: 10px;
   background: var(--dsw-alias-bg-layer-1);
@@ -395,18 +403,74 @@
 
 .dropHint strong {
   max-width: 100%;
-  overflow: hidden;
   color: var(--dsw-alias-label-primary);
   font-size: 13px;
-  font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-weight: 500;
+  overflow-wrap: anywhere;
+}
+
+.dropHint[data-drag-active] {
+  border-color: var(--dsw-alias-brand-primary);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.dropHint[data-has-packages] {
+  min-height: 0;
+  padding: 10px 12px;
+}
+
+.uploadActions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+}
+
+.uploadSelection {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  min-width: 0;
+  color: var(--dsw-alias-label-primary);
+  text-align: start;
+}
+
+.uploadToolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 8px;
+}
+
+.uploadQueue {
+  display: grid;
+  max-height: min(108px, 20dvh);
+  gap: 4px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 2px 6px 4px 2px;
+}
+
+.uploadQueue > label {
+  width: 100%;
+  min-width: 0;
+  min-height: 26px;
+  overflow-wrap: anywhere;
 }
 
 .managerError {
   margin: 14px 0 0;
   font-size: 12px;
   line-height: 18px;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+
+.importPanel > .managerError {
+  max-height: 72px;
+  overflow-y: auto;
 }
 
 .settingsSection {

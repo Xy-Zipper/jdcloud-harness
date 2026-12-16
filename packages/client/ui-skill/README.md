@@ -33,9 +33,11 @@ Ordinary-session candidates come from the `skills/list` Remote; the host serves 
 
 ### Skill management
 
-The picker’s management dialog and the Skills settings page open the same manager. It lists installed Skills in each account-managed scope and imports one complete local folder whose root contains `SKILL.md`, including companion scripts, references, assets, templates, and binary files. An authenticated user can select My skills, which stores the folder in that user’s private workspace for use across that user’s projects and permits that user to delete it. An administrator also sees the Built-in skills tab, which stores the folder in the shared managed directory for every user and permits administrators to delete it. Every deletion requires a separate confirmation dialog. A composition without account-level Skill access offers Current project installation instead. The Host validates authorization, metadata, paths, and limits before installation, never overwrites an existing skill, and updates the current Session’s cached catalog after installation or deletion.
+The Skills settings page can manage an authenticated account's Skills without opening a Session. My skills stores Skills in the user's private workspace and shares them across that user's projects. Administrators can also manage the shared Built-in skills directory. The composer opens the same manager and supports Current project for profiles without account-level Skill management. Deletion requires its own confirmation.
 
-The manager fits within the browser window. The installed list scrolls within the dialog, and Cancel and Import stay in the footer.
+Drop several Skill folders or ZIP files together, choose multiple ZIP files, or choose a parent folder to list its immediate Skill folders and ZIPs. The manager preselects the discovered packages. Clear a checkbox to skip that package. Each package needs a SKILL.md and can include scripts, references, and binary files. The manager installs the checked packages in queue order within the selected scope. On the Host filesystem, a validated package replaces the entire folder of a Skill with the same name. Successfully imported packages remain installed if another package fails. The dialog shows the affected names and keeps those packages selected for retry. Successful changes invalidate the Client's Session catalog cache.
+
+The installed list scrolls inside the dialog. The upload buttons and footer stay reachable on narrow screens.
 
 ### The skill tool row
 

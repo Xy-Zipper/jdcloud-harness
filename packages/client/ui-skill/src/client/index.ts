@@ -48,7 +48,9 @@ import type {} from '@deepseek-ai/dsh-client-locale/client'
 // Type-only: pulls the SlotRegistry service merge (ctx.slots).
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
 import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
-import type { SkillInstallFile, SkillInstallInvalidReason, SkillInstallScope, SkillManagedEntry, SkillManagedScope } from '@deepseek-ai/dsh-api-session-controller/types'
+import type {
+  SkillInstallContent, SkillInstallInvalidReason, SkillInstallScope, SkillManagedScope,
+} from '@deepseek-ai/dsh-api-session-controller/types'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import { SkillPicker, SkillSettingsSection, type SkillDeleteOutcome, type SkillInstallOutcome, type SkillPickerCatalog, type SkillPickerInjected } from './SkillPicker.tsx'
 import { SkillRow } from './SkillRow.tsx'
@@ -159,18 +161,6 @@ export function apply(ctx: ClientContext): void {
     notifyLexicon(key)
   }
 
-  const replaceCatalog = (key: SessionId, catalog: SkillPickerCatalog): void => {
-    const previous = fetches.get(key)
-    previous?.abort.abort()
-    const entry: CatalogFetch = {
-      promise: Promise.resolve(catalog),
-      abort: new AbortController(),
-      settled: catalog,
-    }
-    fetches.set(key, entry)
-    notifyLexicon(key)
-  }
-
   const clearAll = (): void => {
     for (const key of [...fetches.keys()]) invalidate(key)
   }
@@ -179,76 +169,68 @@ export function apply(ctx: ClientContext): void {
   // locale service's own fallback ladder; candidate-time reads stay plain text.
   const t = ctx.locale.bind(NS)
 
+  const install = async (
+    request: () => ReturnType<typeof skills.create>,
+    session?: { readonly id: SessionId; readonly scope: SkillInstallScope },
+  ): Promise<SkillInstallOutcome> => {
+    let result: Awaited<ReturnType<typeof skills.create>>
+    try {
+      result = await request()
+    } catch (error: unknown) {
+      console.error('[ui-skill] skill installation transport failed:', error)
+      return { ok: false, error: { code: 'transport/failure' } }
+    }
+    if (!result.ok) {
+      console.error('[ui-skill] skill installation failed:', result.error)
+      const reason: SkillInstallInvalidReason | undefined = result.error.code === 'skill/invalid'
+        ? result.error.details.reason
+        : undefined
+      return { ok: false, error: { code: result.error.code, ...reason === undefined ? {} : { reason } } }
+    }
+    const { skill } = result.value
+    const catalog = session === undefined ? undefined : fetches.get(session.id)?.settled
+    clearAll()
+    if (session !== undefined && catalog !== undefined) {
+      const { id, scope } = session
+      const next: SkillPickerCatalog = {
+        ...catalog,
+        skills: [...catalog.skills.filter(row => row.name !== skill.name), skill]
+          .sort((left, right) => left.name.localeCompare(right.name)),
+        managedSkills: scope === 'project' ? catalog.managedSkills : [
+          ...catalog.managedSkills.filter(row => row.name !== skill.name || row.scope !== scope),
+          { ...skill, scope },
+        ].sort((left, right) => left.name.localeCompare(right.name)),
+      }
+      fetches.set(id, { abort: new AbortController(), settled: next, promise: Promise.resolve(next) })
+      notifyLexicon(id)
+    }
+    return { ok: true, skill }
+  }
+
+  const remove = async (request: () => ReturnType<typeof skills.delete>): Promise<SkillDeleteOutcome> => {
+    let result: Awaited<ReturnType<typeof skills.delete>>
+    try {
+      result = await request()
+    } catch (error: unknown) {
+      console.error('[ui-skill] skill deletion transport failed:', error)
+      return { ok: false, error: { code: 'transport/failure' } }
+    }
+    if (!result.ok) {
+      console.error('[ui-skill] skill deletion failed:', result.error)
+      return { ok: false, error: { code: result.error.code } }
+    }
+    clearAll()
+    return { ok: true }
+  }
+
   const injectedFor = (sessionId: SessionId): SkillPickerInjected => ({
     available: sessions.subagentAddress(sessionId) === undefined,
     loadCatalog: () => fetchCatalog(sessionId).promise,
-    installSkill: async (
-      scope: SkillInstallScope,
-      files: readonly SkillInstallFile[],
-    ): Promise<SkillInstallOutcome> => {
-      let result: Awaited<ReturnType<typeof skills.create>>
-      try {
-        result = await skills.create({ sessionId, scope, files })
-      } catch (error: unknown) {
-        // Transport failures do not carry a RemoteResult for the dialog to classify.
-        console.error('[ui-skill] skill installation transport failed:', error)
-        return { ok: false, error: { code: 'transport/failure' } }
-      }
-      if (!result.ok) {
-        // Keep the localized dialog concise while preserving the Remote diagnostic for operators.
-        console.error('[ui-skill] skill installation failed:', result.error)
-        const reason: SkillInstallInvalidReason | undefined = result.error.code === 'skill/invalid'
-          ? result.error.details.reason
-          : undefined
-        return {
-          ok: false,
-          error: {
-            code: result.error.code,
-            ...reason === undefined ? {} : { reason },
-          },
-        }
-      }
-      const current = fetches.get(sessionId)?.settled ?? {
-        skills: [],
-        installScopes: [scope],
-        managedSkills: [],
-      }
-      const managedSkill: SkillManagedEntry | undefined = scope === 'project'
-        ? undefined
-        : { ...result.value.skill, scope }
-      replaceCatalog(sessionId, {
-        ...current,
-        skills: [
-          ...current.skills.filter(skill => skill.name !== result.value.skill.name),
-          result.value.skill,
-        ].sort((left, right) => left.name.localeCompare(right.name)),
-        managedSkills: managedSkill === undefined
-          ? current.managedSkills
-          : [
-            ...current.managedSkills.filter(skill => (
-              skill.name !== managedSkill.name || skill.scope !== managedSkill.scope
-            )),
-            managedSkill,
-          ].sort((left, right) => left.name.localeCompare(right.name)),
-      })
-      return { ok: true, skill: result.value.skill }
-    },
-    deleteSkill: async (scope: SkillManagedScope, name: string): Promise<SkillDeleteOutcome> => {
-      let result: Awaited<ReturnType<typeof skills.delete>>
-      try {
-        result = await skills.delete({ sessionId, scope, name })
-      } catch (error: unknown) {
-        console.error('[ui-skill] skill deletion transport failed:', error)
-        return { ok: false, error: { code: 'transport/failure' } }
-      }
-      if (!result.ok) {
-        console.error('[ui-skill] skill deletion failed:', result.error)
-        return { ok: false, error: { code: result.error.code } }
-      }
-      // The next read must rediscover a lower-priority Skill with the same name.
-      invalidate(sessionId)
-      return { ok: true }
-    },
+    installSkill: (scope, content) => install(
+      () => skills.create({ sessionId, scope, ...content, replaceExisting: true }),
+      { id: sessionId, scope },
+    ),
+    deleteSkill: (scope, name) => remove(() => skills.delete({ sessionId, scope, name })),
   })
 
   ctx.slots.inject('conversation.input.left', () => ctx.slots.register({
@@ -259,15 +241,32 @@ export function apply(ctx: ClientContext): void {
   }, SkillPicker))
 
   const settingsInjected = (): SkillPickerInjected => {
-    const session = Object.values(sessions.list.getSnapshot().byId)
-      .find(row => (row.retainedBy.mainView ?? 0) > 0
-        && sessions.subagentAddress(row.id) === undefined)
-    if (session !== undefined) return injectedFor(session.id)
+    let projectSessionId: SessionId | undefined
     return {
-      available: false,
-      loadCatalog: () => Promise.reject(new Error('skill settings require an open main Session')),
-      installSkill: () => Promise.resolve({ ok: false, error: { code: 'session/not-found' } }),
-      deleteSkill: () => Promise.resolve({ ok: false, error: { code: 'session/not-found' } }),
+      available: true,
+      loadCatalog: async () => {
+        const result = await skills.listAccount()
+        if (result.ok) {
+          const { skills: managedSkills, installScopes } = result.value
+          return { skills: [], managedSkills, installScopes }
+        }
+        if (result.error.code !== 'skill/forbidden') {
+          throw new Error('skills/listAccount failed', { cause: result.error })
+        }
+        projectSessionId = Object.values(sessions.list.getSnapshot().byId)
+          .find(row => (row.retainedBy.mainView ?? 0) > 0 && sessions.subagentAddress(row.id) === undefined)?.id
+        return projectSessionId === undefined
+          ? { skills: [], managedSkills: [], installScopes: [] }
+          : fetchCatalog(projectSessionId).promise
+      },
+      installSkill: (scope: SkillInstallScope, content: SkillInstallContent) => {
+        if (scope !== 'project') return install(() => skills.createAccount({ scope, ...content, replaceExisting: true }))
+        const sessionId = projectSessionId
+        return sessionId === undefined
+          ? Promise.resolve({ ok: false, error: { code: 'session/not-found' } })
+          : install(() => skills.create({ sessionId, scope, ...content, replaceExisting: true }), { id: sessionId, scope })
+      },
+      deleteSkill: (scope: SkillManagedScope, name: string) => remove(() => skills.deleteAccount({ scope, name })),
     }
   }
 

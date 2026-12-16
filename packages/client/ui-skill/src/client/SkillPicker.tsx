@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import type { ChangeEvent } from 'react'
+import type { ChangeEvent, DragEvent } from 'react'
 import type {
   SkillEntry,
-  SkillInstallFile,
+  SkillInstallContent,
   SkillInstallInvalidReason,
   SkillInstallScope,
   SkillManagedEntry,
@@ -13,6 +13,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-conversation/client'
 import type {} from '@deepseek-ai/dsh-client-ui-settings/client'
 import {
   Button,
+  Checkbox,
   IconPlusOutlineRegular,
   IconSearchOutlineRegular,
   IconSkillOutlineRegular,
@@ -24,12 +25,9 @@ import {
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import type { SkillKey } from './locales.ts'
 import { NS } from './locales.ts'
+import { readSkillUpload, selectDroppedSkills, selectSkillDirectories, selectZipFiles } from './skill-upload-selection.ts'
+import type { SkillUpload, UploadSelection } from './skill-upload-selection.ts'
 import css from './SkillPicker.module.css'
-
-// Browser preflight mirrors the Host limits; the installer remains authoritative.
-const SKILL_INSTALL_MAX_FILES = 128
-const SKILL_INSTALL_MAX_FILE_BYTES = 5 * 1024 * 1024
-const SKILL_INSTALL_MAX_TOTAL_BYTES = 20 * 1024 * 1024
 
 /** Browser-safe result of installing one workspace skill. */
 export type SkillInstallOutcome =
@@ -63,7 +61,7 @@ export interface SkillPickerInjected {
   /** Install one complete Skill folder in an authorized persistent target. */
   readonly installSkill: (
     scope: SkillInstallScope,
-    files: readonly SkillInstallFile[],
+    content: SkillInstallContent,
   ) => Promise<SkillInstallOutcome>
   /** Delete one personal Skill, or one built-in Skill for an administrator. */
   readonly deleteSkill: (scope: SkillManagedScope, name: string) => Promise<SkillDeleteOutcome>
@@ -108,6 +106,7 @@ function invalidReasonKey(reason: SkillInstallInvalidReason | undefined): SkillK
     case 'file-too-large': return 'error.fileTooLarge'
     case 'folder-too-large': return 'error.folderTooLarge'
     case 'frontmatter': return 'error.frontmatter'
+    case 'invalid-archive': return 'error.invalidArchive'
     case 'invalid-file-content': return 'error.invalidFileContent'
     case 'invalid-file-path': return 'error.invalidFilePath'
     case 'missing-skill-file': return 'error.missingSkillFile'
@@ -121,34 +120,19 @@ function invalidReasonKey(reason: SkillInstallInvalidReason | undefined): SkillK
   }
 }
 
-interface SelectedFolder {
-  readonly name: string
-  readonly files: readonly { readonly path: string; readonly file: File }[]
+interface QueuedUpload {
+  readonly id: number
+  readonly package: SkillUpload
+  readonly checked: boolean
 }
 
-/** Normalize browser directory paths and require every file to share one selected root. */
-function selectedFolder(files: readonly File[]): SelectedFolder | undefined {
-  let root: string | undefined
-  const selected: Array<{ path: string; file: File }> = []
-  for (const file of files) {
-    const parts = file.webkitRelativePath.split('/')
-    const currentRoot = parts.shift()
-    if (currentRoot === undefined || currentRoot.length === 0 || parts.length === 0) return undefined
-    if (root !== undefined && currentRoot !== root) return undefined
-    root = currentRoot
-    selected.push({ path: parts.join('/'), file })
-  }
-  return root === undefined ? undefined : { name: root, files: selected }
-}
-
-/** Encode browser file bytes without spreading an unbounded array into one call. */
-function encodeBase64(bytes: Uint8Array): string {
-  let binary = ''
-  const chunkSize = 32 * 1024
-  for (let offset = 0; offset < bytes.length; offset += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize))
-  }
-  return btoa(binary)
+function UploadCheckbox({ entry, disabled, onChange }: {
+  readonly entry: QueuedUpload
+  readonly disabled: boolean
+  readonly onChange: (id: number, checked: boolean) => void
+}) {
+  const choose = useCallback((checked: boolean) => { onChange(entry.id, checked) }, [entry.id, onChange])
+  return <Checkbox checked={entry.checked} onChange={choose} label={entry.package.name} disabled={disabled} />
 }
 
 function installError(outcome: Extract<SkillInstallOutcome, { readonly ok: false }>, t: SkillPickerProps['t']): string {
@@ -159,8 +143,9 @@ function installError(outcome: Extract<SkillInstallOutcome, { readonly ok: false
   return t('error.installFailed')
 }
 
-function ManagedSkillRow({ skill, onDelete, t }: {
+function ManagedSkillRow({ skill, disabled, onDelete, t }: {
   readonly skill: SkillManagedEntry
+  readonly disabled: boolean
   readonly onDelete: (skill: SkillManagedEntry) => void
   readonly t: SkillPickerProps['t']
 }) {
@@ -178,6 +163,7 @@ function ManagedSkillRow({ skill, onDelete, t }: {
         aria-label={t('manager.deleteButton', { name: skill.name })}
         icon={<IconTrashOutlineRegular size={14} />}
         onClick={requestDelete}
+        disabled={disabled}
       />
     </div>
   )
@@ -203,8 +189,11 @@ export function SkillPickerView({
   const [loading, setLoading] = useState(false)
   const [pickerError, setPickerError] = useState<string | null>(null)
   const [status, setStatus] = useState<string | null>(null)
-  const [folderName, setFolderName] = useState<string | null>(null)
-  const [importFiles, setImportFiles] = useState<readonly SkillInstallFile[] | null>(null)
+  const [uploads, setUploads] = useState<readonly QueuedUpload[]>([])
+  const [readingDrop, setReadingDrop] = useState(false)
+  const [dragActive, setDragActive] = useState(false)
+  const dropOperation = useRef<AbortController | undefined>(undefined)
+  const uploadId = useRef(0)
   const [managerError, setManagerError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<SkillManagedEntry | null>(null)
@@ -212,11 +201,15 @@ export function SkillPickerView({
   const [deleting, setDeleting] = useState(false)
   const rootRef = useRef<HTMLSpanElement | null>(null)
   const panelRef = useRef<HTMLDivElement | null>(null)
-  const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const selectionRevisionRef = useRef(0)
+  const folderInputRef = useRef<HTMLInputElement | null>(null)
+  const zipInputRef = useRef<HTMLInputElement | null>(null)
+  const installedHeadingId = useId()
+  const uploadCountId = useId()
   const insertionRef = useRef<ReturnType<SkillPickerProps['inputActions']['captureInsertion']> | null>(null)
   const anchorName = `--skill-picker-${useId().replaceAll(':', '')}`
   useDismissOnOutsidePointer(rootRef, open, setOpen, panelRef)
+
+  useEffect(() => () => { dropOperation.current?.abort() }, [])
 
   useEffect(() => {
     if (surface === 'composer' && !open) return
@@ -256,7 +249,8 @@ export function SkillPickerView({
       : catalog.filter(skill => `${skill.name}\n${skill.description}`.toLocaleLowerCase().includes(normalizedQuery)),
     [catalog, normalizedQuery],
   )
-  const canInstall = importFiles !== null && installScope !== null
+  const selectedCount = uploads.filter(upload => upload.checked).length
+  const busy = saving || deleting || readingDrop
   const visibleManagedSkills = installScope === null || installScope === 'project'
     ? []
     : managedSkills.filter(skill => skill.scope === installScope)
@@ -288,89 +282,144 @@ export function SkillPickerView({
     setManagerOpen(true)
   }, [installScopes.length])
 
-  const closeManager = useCallback((): void => {
+  const resetManager = useCallback((): void => {
     setManagerOpen(false)
-    selectionRevisionRef.current += 1
-    setFolderName(null)
-    setImportFiles(null)
+    setDragActive(false)
+    setUploads([])
     setManagerError(null)
-    setSaving(false)
     setDeleteTarget(null)
     setDeleteError(null)
-    setDeleting(false)
   }, [])
 
-  const selectFolder = (event: ChangeEvent<HTMLInputElement>): void => {
-    const browserFiles = Array.from(event.target.files ?? [])
-    event.target.value = ''
-    if (browserFiles.length === 0) return
-    const revision = selectionRevisionRef.current + 1
-    selectionRevisionRef.current = revision
+  const closeManager = useCallback((): void => {
+    if (!busy) resetManager()
+  }, [busy, resetManager])
+
+  const clearUploads = useCallback((): void => {
+    setUploads([])
     setManagerError(null)
-    setImportFiles(null)
-    const folder = selectedFolder(browserFiles)
-    if (folder === undefined) {
-      setFolderName(null)
-      setManagerError(t('error.invalidFolder'))
-      return
-    }
-    setFolderName(folder.name)
-    if (folder.files.length > SKILL_INSTALL_MAX_FILES) {
-      setManagerError(t('error.tooManyFiles'))
-      return
-    }
-    if (!folder.files.some(file => file.path === 'SKILL.md')) {
-      setManagerError(t('error.missingSkillFile'))
-      return
-    }
-    if (folder.files.some(file => file.file.size > SKILL_INSTALL_MAX_FILE_BYTES)) {
-      setManagerError(t('error.fileTooLarge'))
-      return
-    }
-    const totalBytes = folder.files.reduce((total, file) => total + file.file.size, 0)
-    if (totalBytes > SKILL_INSTALL_MAX_TOTAL_BYTES) {
-      setManagerError(t('error.folderTooLarge'))
-      return
-    }
-    void Promise.all(folder.files.map(async ({ path, file }) => ({
-      path,
-      contentBase64: encodeBase64(new Uint8Array(await file.arrayBuffer())),
-    }))).then((files) => {
-      if (selectionRevisionRef.current !== revision) return
-      setImportFiles(files)
-    }, () => {
-      if (selectionRevisionRef.current !== revision) return
-      setImportFiles(null)
-      setManagerError(t('manager.readFailed'))
-    })
+  }, [])
+
+  const addSelection = useCallback(({ packages, issues }: UploadSelection): void => {
+    const added = packages.map(item => ({ id: uploadId.current++, package: item, checked: true }))
+    if (added.length > 0) setUploads(current => [...current, ...added])
+    setManagerError(issues.length === 0 ? null : issues.map(issue => issue.name === undefined
+      ? t(issue.key)
+      : t('manager.importFailure', { name: issue.name, reason: t(issue.key) })).join('\n'))
+  }, [t])
+
+  const selectFolder = (event: ChangeEvent<HTMLInputElement>): void => {
+    const files = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ''
+    if (!busy && files.length > 0) addSelection(selectSkillDirectories(files))
   }
 
-  const save = useCallback((): void => {
-    if (!canInstall || saving) return
+  const selectArchives = (event: ChangeEvent<HTMLInputElement>): void => {
+    const files = Array.from(event.currentTarget.files ?? [])
+    event.currentTarget.value = ''
+    if (!busy && files.length > 0) addSelection(selectZipFiles(files))
+  }
+
+  const markUpload = useCallback((id: number, checked: boolean): void => {
+    setUploads(current => current.map(entry => entry.id === id ? { ...entry, checked } : entry))
+  }, [])
+
+  const markAllUploads = useCallback((checked: boolean): void => {
+    setUploads(current => current.map(entry => ({ ...entry, checked })))
+  }, [])
+
+  const onDragOver = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    if (!event.dataTransfer.types.includes('Files')) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = busy ? 'none' : 'copy'
+    setDragActive(!busy)
+  }, [busy])
+
+  const onDragLeave = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    const next = event.relatedTarget
+    if (!(next instanceof Node) || !event.currentTarget.contains(next)) setDragActive(false)
+  }, [])
+
+  const onDrop = useCallback((event: DragEvent<HTMLDivElement>): void => {
+    if (!event.dataTransfer.types.includes('Files')) return
+    event.preventDefault()
+    event.stopPropagation()
+    setDragActive(false)
+    if (busy || dropOperation.current !== undefined) return
+    const controller = new AbortController()
+    dropOperation.current = controller
+    setReadingDrop(true)
+    void selectDroppedSkills(event.dataTransfer, controller.signal).then((result) => {
+      if (!controller.signal.aborted) addSelection(result)
+    }).catch((error: unknown) => {
+      if (controller.signal.aborted) return
+      console.error('[ui-skill] dropped files could not be read:', error)
+      setManagerError(t('manager.readFailed'))
+    }).finally(() => {
+      dropOperation.current = undefined
+      if (!controller.signal.aborted) setReadingDrop(false)
+    })
+  }, [addSelection, busy, t])
+
+  const save = useCallback(async (): Promise<void> => {
+    const checked = uploads.filter(entry => entry.checked)
+    if (busy || installScope === null || checked.length === 0) return
     setSaving(true)
     setManagerError(null)
-    void installSkill(installScope, importFiles).then((outcome) => {
+    const failed = new Set<number>()
+    const failures: string[] = []
+    const installed: SkillEntry[] = []
+    for (const { id, package: selection } of checked) {
+      let content: SkillInstallContent
+      try {
+        content = await readSkillUpload(selection)
+      } catch (error: unknown) {
+        console.error('[ui-skill] skill package could not be read:', error)
+        failed.add(id)
+        failures.push(t('manager.importFailure', { name: selection.name, reason: t('manager.readFailed') }))
+        continue
+      }
+      let outcome: SkillInstallOutcome
+      try {
+        outcome = await installSkill(installScope, content)
+      } catch (error: unknown) {
+        console.error('[ui-skill] skill installation adapter failed:', error)
+        outcome = { ok: false, error: { code: 'transport/failure' } }
+      }
       if (!outcome.ok) {
-        setSaving(false)
-        setManagerError(installError(outcome, t))
-        return
+        failed.add(id)
+        failures.push(t('manager.importFailure', { name: selection.name, reason: installError(outcome, t) }))
+        continue
       }
-      setCatalog(current => mergeSkill(current, outcome.skill))
-      if (installScope !== 'project') {
-        setManagedSkills(current => [
-          ...current.filter(skill => skill.name !== outcome.skill.name || skill.scope !== installScope),
-          { ...outcome.skill, scope: installScope },
-        ].sort((left, right) => left.name.localeCompare(right.name)))
-      }
-      setStatus(t('manager.success', { name: outcome.skill.name }))
-      closeManager()
-    }, (error: unknown) => {
-      // Preserve unexpected adapter failures for operators while keeping UI copy localized.
-      console.error('[ui-skill] skill installation adapter failed:', error)
-      setSaving(false)
-      setManagerError(t('error.installFailed'))
-    })
-  }, [canInstall, closeManager, importFiles, installScope, installSkill, saving, t])
+      installed.push(outcome.skill)
+    }
+
+    setCatalog(current => installed.reduce(mergeSkill, current))
+    if (installScope !== 'project') {
+      const scope = installScope
+      setManagedSkills((current) => {
+        const replacements = new Map(installed.map(skill => [skill.name, { ...skill, scope }]))
+        return [
+          ...current.filter(skill => skill.scope !== scope || !replacements.has(skill.name)),
+          ...replacements.values(),
+        ].sort((left, right) => left.name.localeCompare(right.name))
+      })
+    }
+    const first = installed[0]
+    if (first !== undefined) {
+      setStatus(installed.length === 1
+        ? t('manager.success', { name: first.name })
+        : t('manager.batchSuccess', { count: String(installed.length) }))
+    }
+    if (failed.size > 0) {
+      setUploads(uploads.filter(entry => !entry.checked || failed.has(entry.id)))
+      setManagerError(failures.join('\n'))
+    } else {
+      resetManager()
+    }
+    setSaving(false)
+  }, [busy, installScope, installSkill, resetManager, t, uploads])
 
   const closeDelete = useCallback((): void => {
     if (deleting) return
@@ -407,7 +456,8 @@ export function SkillPickerView({
     setDeleteError(null)
     setDeleteTarget(skill)
   }, [])
-  const chooseFolder = useCallback(() => { fileInputRef.current?.click() }, [])
+  const chooseFolder = useCallback(() => { folderInputRef.current?.click() }, [])
+  const chooseArchives = useCallback(() => { zipInputRef.current?.click() }, [])
   const changeQuery = useCallback((event: ChangeEvent<HTMLInputElement>) => { setQuery(event.target.value) }, [])
 
   if (!available) {
@@ -430,8 +480,8 @@ export function SkillPickerView({
       contentClassName={css.managerContent ?? ''}
       footer={(
         <>
-          <Button variant="outline" onClick={closeManager} disabled={saving}>{t('manager.cancel')}</Button>
-          <Button variant="primary" onClick={save} disabled={!canInstall || saving}>
+          <Button variant="outline" onClick={closeManager} disabled={busy}>{t('manager.cancel')}</Button>
+          <Button variant="primary" onClick={save} disabled={installScope === null || selectedCount === 0 || busy}>
             {saving ? t('manager.saving') : t('manager.save')}
           </Button>
         </>
@@ -448,6 +498,7 @@ export function SkillPickerView({
                 role="tab"
                 className={scope === installScope ? css.scopeActive : css.scopeOption}
                 aria-selected={scope === installScope}
+                disabled={busy}
                 onClick={() => { setInstallScope(scope) }}
               >
                 {t(`manager.scope.${scope}`)}
@@ -457,38 +508,70 @@ export function SkillPickerView({
           {installScope !== null && <span className={css.scopeHint}>{t(`manager.scopeHint.${installScope}`)}</span>}
         </div>
         {installScope !== 'project' && (
-          <div className={css.managedSection}>
-            <h3>{t('manager.installed')}</h3>
-            {visibleManagedSkills.length === 0 && (
-              <p className={css.managedEmpty}>{t('manager.installedEmpty')}</p>
-            )}
-            {visibleManagedSkills.map(skill => (
-              <ManagedSkillRow key={`${skill.scope}:${skill.name}`} skill={skill} onDelete={requestDelete} t={t} />
-            ))}
-          </div>
+          <section className={css.managedSection} aria-labelledby={installedHeadingId}>
+            <h3 id={installedHeadingId}>{t('manager.installed')}</h3>
+            <div className={css.managedList} tabIndex={visibleManagedSkills.length > 0 ? 0 : undefined}>
+              {visibleManagedSkills.length === 0 && (
+                <p className={css.managedEmpty}>{t('manager.installedEmpty')}</p>
+              )}
+              {visibleManagedSkills.map(skill => (
+                <ManagedSkillRow key={`${skill.scope}:${skill.name}`} skill={skill} onDelete={requestDelete} disabled={busy} t={t} />
+              ))}
+            </div>
+          </section>
         )}
         <input
-          ref={fileInputRef}
+          ref={folderInputRef}
           type="file"
           multiple
           hidden
           {...{ webkitdirectory: '' }}
           onChange={selectFolder}
         />
-        <div className={css.dropHint}>
-          <IconSkillOutlineRegular size={24} />
-          <strong>{folderName ?? t('manager.importPrompt')}</strong>
-          <span>{importFiles === null
-            ? t('manager.importHint')
-            : t('manager.selectedFiles', { count: String(importFiles.length) })}</span>
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={saving}
-            onClick={chooseFolder}
-          >
-            {t('manager.chooseFolder')}
-          </Button>
+        <input ref={zipInputRef} type="file" accept=".zip" multiple hidden onChange={selectArchives} />
+        <div
+          className={css.dropHint}
+          data-drag-active={dragActive || undefined}
+          data-has-packages={uploads.length > 0 || undefined}
+          onDragEnter={onDragOver}
+          onDragOver={onDragOver}
+          onDragLeave={onDragLeave}
+          onDrop={onDrop}
+        >
+          {uploads.length === 0 && (
+            <>
+              <IconSkillOutlineRegular size={24} />
+              <strong>{t('manager.importPrompt')}</strong>
+              <span>{t('manager.importHint')}</span>
+            </>
+          )}
+          <div className={css.uploadActions}>
+            <Button variant="outline" size="sm" disabled={busy} onClick={chooseFolder}>{t('manager.chooseFolder')}</Button>
+            <Button variant="outline" size="sm" disabled={busy} onClick={chooseArchives}>{t('manager.chooseArchives')}</Button>
+            {uploads.length > 0 && (
+              <Button variant="outline" size="sm" disabled={busy} onClick={clearUploads}>{t('manager.clearSelection')}</Button>
+            )}
+          </div>
+          {readingDrop && <span role="status">{t('manager.readingPackages')}</span>}
+          {uploads.length > 0 && (
+            <div className={css.uploadSelection}>
+              <div className={css.uploadToolbar}>
+                <span id={uploadCountId} role="status">{t('manager.selectedPackages', { count: String(selectedCount) })}</span>
+                {uploads.length > 1 && (
+                  <Checkbox
+                    checked={selectedCount === uploads.length}
+                    indeterminate={selectedCount > 0 && selectedCount < uploads.length}
+                    onChange={markAllUploads}
+                    label={t('manager.selectAllPackages')}
+                    disabled={busy}
+                  />
+                )}
+              </div>
+              <div className={css.uploadQueue} role="group" aria-labelledby={uploadCountId}>
+                {uploads.map(entry => <UploadCheckbox key={entry.id} entry={entry} onChange={markUpload} disabled={busy} />)}
+              </div>
+            </div>
+          )}
         </div>
         {managerError !== null && <p className={css.managerError} role="alert">{managerError}</p>}
       </div>
@@ -529,8 +612,11 @@ export function SkillPickerView({
       <p>{t('settings.description')}</p>
       {loading && <p className={css.settingsNotice}>{t('settings.loading')}</p>}
       {!loading && pickerError !== null && <p className={css.managerError} role="alert">{t('settings.loadFailed')}</p>}
-      {!loading && pickerError === null && (
-        <Button variant="primary" onClick={openManager} disabled={installScopes.length === 0}>
+      {!loading && pickerError === null && installScopes.length === 0 && (
+        <p className={css.settingsNotice}>{t('settings.sessionRequired')}</p>
+      )}
+      {!loading && pickerError === null && installScopes.length > 0 && (
+        <Button variant="primary" onClick={openManager}>
           {t('picker.manage')}
         </Button>
       )}

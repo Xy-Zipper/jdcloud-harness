@@ -4728,19 +4728,19 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
     description: 'Host service backing `ctx.remote.skills` without activating a cold Agent.',
     methods: [
       {
-        signature: 'async listAccount(signal: AbortSignal): Promise<AccountSkillListValue>',
+        signature: '@Remote async listAccount(signal: AbortSignal): Promise<AccountSkillListValue>',
         description: 'List the current account\'s personal Skills and every shared built-in Skill without requiring a Session.',
         parameters: [{ name: 'signal', description: 'Caller cancellation for directory reads.' }],
         returns: 'Account Skill metadata and the scopes this account may mutate.',
       },
       {
-        signature: 'async createAccount(request: AccountSkillInstallRequest, signal: AbortSignal): Promise<SkillInstallValue>',
+        signature: '@Remote async createAccount(request: AccountSkillInstallRequest, signal: AbortSignal): Promise<SkillInstallValue>',
         description: 'Install one personal or shared built-in Skill for an authenticated account without requiring a Session.',
         parameters: [{ name: 'request', description: 'Managed scope and bounded Skill folder files.' }, { name: 'signal', description: 'Caller cancellation checked before each file publication.' }],
         returns: 'Installed Skill metadata.',
       },
       {
-        signature: 'async deleteAccount(request: AccountSkillDeleteRequest, signal: AbortSignal): Promise<SkillDeleteValue>',
+        signature: '@Remote async deleteAccount(request: AccountSkillDeleteRequest, signal: AbortSignal): Promise<SkillDeleteValue>',
         description: 'Delete one personal or administrator-managed built-in Skill without requiring a Session.',
         parameters: [{ name: 'request', description: 'Managed scope and Skill name.' }, { name: 'signal', description: 'Caller cancellation checked before removal.' }],
         returns: 'Deletion confirmation.',
@@ -7495,7 +7495,7 @@ export const TYPE_API: readonly TypeApiEntry[] = [
   },
   {
     name: 'AccountSkillInstallRequest',
-    declaration: 'export interface AccountSkillInstallRequest {\n    readonly scope: SkillManagedScope;\n    readonly files: readonly SkillInstallFile[];\n}',
+    declaration: 'export type AccountSkillInstallRequest = SkillInstallContent & {\n    readonly scope: SkillManagedScope;\n    readonly replaceExisting?: boolean;\n};',
   },
   {
     name: 'AccountSkillListValue',
@@ -12582,12 +12582,16 @@ export const TYPE_API: readonly TypeApiEntry[] = [
     declaration: 'export interface SkillEntry {\n    readonly path?: string;\n    readonly name: string;\n    readonly description: string;\n    readonly whenToUse?: string;\n    readonly modelInvocable: boolean;\n}',
   },
   {
+    name: 'SkillInstallContent',
+    declaration: 'export type SkillInstallContent = {\n    readonly files: readonly SkillInstallFile[];\n    readonly archiveBase64?: never;\n} | {\n    readonly archiveBase64: string;\n    readonly files?: never;\n};',
+  },
+  {
     name: 'SkillInstallFile',
     declaration: 'export interface SkillInstallFile {\n    readonly path: string;\n    readonly contentBase64: string;\n}',
   },
   {
     name: 'SkillInstallRequest',
-    declaration: 'export interface SkillInstallRequest {\n    readonly sessionId: SessionId;\n    readonly scope?: SkillInstallScope;\n    readonly files: readonly SkillInstallFile[];\n}',
+    declaration: 'export type SkillInstallRequest = SkillInstallContent & {\n    readonly sessionId: SessionId;\n    readonly scope?: SkillInstallScope;\n    readonly replaceExisting?: boolean;\n};',
   },
   {
     name: 'SkillInstallScope',

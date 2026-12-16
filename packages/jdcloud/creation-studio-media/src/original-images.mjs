@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import { readFile, readdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { imageGenerationSource } from './image-generation.mjs'
+import { imageGenerationSource, imageReferenceCount, mediaReceiptIdentity } from './image-generation.mjs'
 import { SEEDREAM_MODELS } from './seedream.mjs'
 import { recordId } from './upstream.mjs'
 
@@ -26,7 +26,7 @@ async function readReceipt(directory, name) {
 export function createOriginalImageReader(config) {
   const images = join(config.stateDirectory, 'images')
   const uploads = join(config.stateDirectory, 'uploads')
-  const identityOf = (scope, requestId) => [config.tenantId, scope.spaceId, scope.projectId, scope.planId, requestId]
+  const identityOf = (scope, requestId) => mediaReceiptIdentity(config.tenantId, { ...scope, requestId })
   const uploadedFor = identity => readReceipt(uploads, receiptName([...identity, 'image']))
 
   /** Reused project references keep the material ID and file version while receiving a new relation ID. */
@@ -56,10 +56,11 @@ export function createOriginalImageReader(config) {
     if (source.sourceKind !== 'generated' || !SEEDREAM_MODELS.includes(generation?.model))
       return null
     const fail = (message, code) => Object.assign(new Error(`${label}${message}`), { code, status: 400, submissionState: 'not-submitted' })
-    if (!Array.isArray(generation.referenceIds))
+    if (!Array.isArray(generation.referenceIds) || (generation.referenceFileIds !== undefined
+      && (!Array.isArray(generation.referenceFileIds) || !generation.referenceFileIds.every(recordId))))
       throw fail('缺少生图输入方式记录，请核对原始生图任务。', 'image/original-invalid')
     // 历史编辑任务没有原始 URL 时仍可用平台文件；文生人脸不能走此回退。
-    if (generation.referenceIds.length && !generation.originalUrl) return null
+    if (imageReferenceCount(generation) && !generation.originalUrl) return null
     if (!/^[a-zA-Z0-9-]{8,100}$/u.test(generation.requestId))
       throw fail('缺少原始生图回执，请在分镜中重新规划人像文生图并确认。', 'image/original-missing')
     const identity = identityOf(input, generation.requestId)
@@ -82,6 +83,7 @@ export function createOriginalImageReader(config) {
     if (task.status !== 'succeeded' || task.tenantId !== config.tenantId || task.spaceId !== input.spaceId
       || !SEEDREAM_MODELS.includes(original?.model) || !Array.isArray(original.referenceIds)
       || JSON.stringify(original.referenceIds) !== JSON.stringify(generation.referenceIds)
+      || JSON.stringify(original.referenceFileIds) !== JSON.stringify(generation.referenceFileIds)
       || original.requestId !== generation.requestId || original.model !== generation.model
       || typeof task.providerAccountId !== 'string' || !task.providerAccountId
       || typeof original.originalUrl !== 'string' || task.result.url !== original.originalUrl) {
@@ -90,7 +92,7 @@ export function createOriginalImageReader(config) {
     const url = new URL(original.originalUrl)
     if (url.protocol !== 'https:' || url.username || url.password || !url.hostname.endsWith('.volces.com'))
       throw fail('原始图片链接无效，请核对原始生图任务。', 'image/original-invalid')
-    const textToImage = original.referenceIds.length === 0
+    const textToImage = imageReferenceCount(original) === 0
     // 链接日期只决定使用原图 URL 还是已入库地址，素材审核由视频供应商执行。
     return {
       ...(Date.parse(original.originalUrlExpiresAt) > Date.now() && { url: original.originalUrl }),

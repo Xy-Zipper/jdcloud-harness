@@ -4,9 +4,9 @@ import { Buffer } from 'node:buffer'
 import { createHash } from 'node:crypto'
 import { mkdir, readFile, rename, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
-import { createImageService } from './images.mjs'
-import { createSeedanceService } from './seedance.mjs'
-import { generatedImagePending, imageGenerationSource } from './image-generation.mjs'
+import { createImageService, parseProjectImage } from './images.mjs'
+import { createSeedanceService, parseProjectVideo } from './seedance.mjs'
+import { generatedImagePending, imageGenerationSource, imageReferenceCount, mediaReceiptIdentity } from './image-generation.mjs'
 import { createWhiteBackgroundService } from './white-background.mjs'
 import { createProviderAccountPool } from './provider-accounts.mjs'
 import { DEFAULT_IMAGE_MODEL, SEEDREAM_MODELS } from './seedream.mjs'
@@ -16,8 +16,16 @@ import { assertSpacePoints } from './project-points.mjs'
 import { createOriginalImageReader } from './original-images.mjs'
 import { createRemakeClipEditor, readRemakeVideoBytes } from './remake-clips.mjs'
 
+const projectVideoRoutes = new Map([['video/general', 'submit'], ['video/general/refresh', 'refresh'], ['video/general/list', 'list']])
 const MATERIAL = '6ad81c871f280486bb45ac43'
 const RELATION = '6ad81c871f280486bb45ac45'
+function materialPlacement(kind, input) {
+  if (input.imageScope === 'project') return { category: '参考图片', purpose: '参考图' }
+  if (kind === 'image') return { category: '镜头图片', purpose: '分镜图' }
+  if (input.planId === undefined && input.videoScope !== 'project') return { category: '后期成片', purpose: '成片' }
+  return { category: '镜头视频', purpose: '镜头视频' }
+}
+
 const recordId = value => typeof value === 'string' && /^[a-f0-9]{24}$/iu.test(value)
 
 /** 已成功的文件、素材与引用 ID 逐步落盘，失败后继续原步骤，不重新付费生成。 */
@@ -30,7 +38,7 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
   const accounts = createProviderAccountPool(config, auth, keys, fetcher)
   const originalImage = createOriginalImageReader(config)
   const imageJobs = new Map()
-  const jobKey = input => JSON.stringify([input.spaceId, input.projectId, input.planId, input.requestId])
+  const jobKey = input => JSON.stringify(mediaReceiptIdentity(config.tenantId, input))
   /** Background generation remains owned until its receipt is durable, including during plugin disposal. */
   const imageBackground = {
     authorize: input => authorizeWrites(input, input.planId !== undefined),
@@ -107,7 +115,7 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
     return match[2]
   }
   const clips = createRemakeClipEditor(config, transport)
-  const uploadPath = (input, kind) => join(config.stateDirectory, 'uploads', `${createHash('sha256').update(JSON.stringify([config.tenantId, input.spaceId, input.projectId, input.planId, input.requestId, kind])).digest('hex')}.json`)
+  const uploadPath = (input, kind) => join(config.stateDirectory, 'uploads', `${createHash('sha256').update(JSON.stringify([...mediaReceiptIdentity(config.tenantId, input), input.videoScope === 'project' ? 'project-video' : kind])).digest('hex')}.json`)
   async function saveResult(input, kind, source, getBytes) {
     const directory = join(config.stateDirectory, 'uploads')
     await mkdir(directory, { recursive: true, mode: 0o700 })
@@ -138,14 +146,14 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
       Object.assign(progress, { fileId, name, mime, bytes: bytes.length, ...dimensions })
       await persist(path, progress)
     }
-    const remakeVideo = kind === 'video' && input.planId === undefined
-    const data = { name: progress.name, spaceId: input.spaceId, library: 'project', category: kind === 'image' ? '镜头图片' : remakeVideo ? '后期成片' : '镜头视频', sourceKind: 'generated', authorization: '自有', fileId: progress.fileId, originalName: progress.name, mime: progress.mime, sizeBytes: progress.bytes, width: progress.width, height: progress.height, durationSeconds: kind === 'image' ? 0 : source.duration, revision: 1, sourceDescription: JSON.stringify(kind === 'image' ? { generatedImage: source } : { generatedVideo: source }) }
+    const { category, purpose } = materialPlacement(kind, input)
+    const data = { name: progress.name, spaceId: input.spaceId, library: 'project', category, sourceKind: 'generated', authorization: '自有', fileId: progress.fileId, originalName: progress.name, mime: progress.mime, sizeBytes: progress.bytes, width: progress.width, height: progress.height, durationSeconds: kind === 'image' ? 0 : source.duration, revision: 1, sourceDescription: JSON.stringify(kind === 'image' ? { generatedImage: source } : { generatedVideo: source }) }
     if (!progress.materialId) {
       progress.materialId = await create(MATERIAL, data)
       await persist(path, progress)
     }
     if (!progress.relationId) {
-      progress.relationId = await create(RELATION, { spaceId: input.spaceId, projectId: input.projectId, materialId: progress.materialId, purpose: kind === 'image' ? '分镜图' : remakeVideo ? '成片' : '镜头视频', sourceRevision: 1, usageSnapshot: JSON.stringify(data) })
+      progress.relationId = await create(RELATION, { spaceId: input.spaceId, projectId: input.projectId, materialId: progress.materialId, purpose, sourceRevision: 1, usageSnapshot: JSON.stringify(data) })
       await persist(path, progress)
     }
     progress.result = { relationId: progress.relationId, materialId: progress.materialId, fileId: progress.fileId, sourceRevision: 1, name: progress.name, mime: progress.mime, width: progress.width || 0, height: progress.height || 0, authorization: '自有', ...(kind === 'image' ? { origin: 'generated', generation: source, needsConfirmation: true } : {}) }
@@ -250,15 +258,33 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
       },
     }
   }
-  async function execute(operation, input) {
+  function deliveredVideo(input, task, saved) {
+    return { ...task, videoUrl: `${platform}/api/file/dowloadFile/${config.tenantId}/${saved.fileId}`,
+      videoRefId: saved.relationId, videoFileId: saved.fileId,
+      ...(input.videoScope === 'project' && { materialId: saved.materialId, relationId: saved.relationId, fileId: saved.fileId }) }
+  }
+  async function videoTaskView(input, task) {
+    if (task.status !== 'succeeded') return task
+    let saved
+    try {
+      saved = JSON.parse(await readFile(uploadPath({ ...input, requestId: task.requestId }, 'video'), 'utf8')).result
+    }
+    catch (error) {
+      if (error.code !== 'ENOENT') throw error
+    }
+    return saved ? deliveredVideo(input, task, saved)
+      : { ...task, videoUrl: '', status: 'upload_pending', error: '视频生成完成，请刷新任务继续上传到项目素材。' }
+  }
+  async function execute(operation, input, beforeCreate) {
     // 白底图可在需求阶段运行，不要求已创建方案；拥有独立的项目、角色与素材校验。
     if (operation.startsWith('white-background/')) return whiteBackground.run(operation.slice('white-background/'.length), input)
-    const env = { CREATION_STUDIO_PLATFORM_URL: platform, CREATION_STUDIO_TENANT_ID: config.tenantId, CREATION_STUDIO_IMAGE_STATE_DIR: join(config.stateDirectory, 'images'), CREATION_STUDIO_IMAGE_RETRY_LIMIT: config.imageRetryLimit, CREATION_STUDIO_VIDEO_STATE_DIR: join(config.stateDirectory, 'seedance'), GPT_IMAGE_API_KEY: await keys(config.imageKeyRef || 'GPT_IMAGE_API_KEY'), ARK_API_KEY: await keys(config.arkKeyRef || 'ARK_API_KEY'), SEEDREAM_MODEL: defaultImageModel, PROVIDER_ACCOUNTS: accounts, IMAGE_BACKGROUND: imageBackground }
+    const env = { CREATION_STUDIO_PLATFORM_URL: platform, CREATION_STUDIO_TENANT_ID: config.tenantId, CREATION_STUDIO_IMAGE_STATE_DIR: join(config.stateDirectory, 'images'), CREATION_STUDIO_IMAGE_RETRY_LIMIT: config.imageRetryLimit, CREATION_STUDIO_VIDEO_STATE_DIR: join(config.stateDirectory, input.videoScope === 'project' ? 'project-videos' : 'seedance'), GPT_IMAGE_API_KEY: await keys(config.imageKeyRef || 'GPT_IMAGE_API_KEY'), ARK_API_KEY: await keys(config.arkKeyRef || 'ARK_API_KEY'), SEEDREAM_MODEL: defaultImageModel, PROVIDER_ACCOUNTS: accounts, IMAGE_BACKGROUND: imageBackground }
     if (operation === 'config') return mediaConfiguration()
     if (operation === 'billing/list') return billing ? billing.list(input) : { mode: 'metered', rows: [], total: 0 }
     if (operation === 'billing/sync') return billing ? billing.reconcile(input) : { mode: 'metered', processed: 0 }
-    const images = createImageService({ ...env, CHECK_POINTS: spaceId => assertSpacePoints(auth, spaceId) }, transport)
-    const videos = createSeedanceService({ ...env, ORIGINAL_IMAGE: originalImage, PUBLIC_MEDIA_FETCH: fetcher, REMAKE_CLIPS: clips,
+    const images = createImageService({ ...env, BEFORE_IMAGE_CREATE: beforeCreate,
+      CHECK_POINTS: spaceId => assertSpacePoints(auth, spaceId) }, transport)
+    const videos = createSeedanceService({ ...env, BEFORE_VIDEO_CREATE: beforeCreate, ORIGINAL_IMAGE: originalImage, PUBLIC_MEDIA_FETCH: fetcher, REMAKE_CLIPS: clips,
       CHECK_POINTS: spaceId => assertSpacePoints(auth, spaceId) }, transport)
     if (operation === 'images/quote') {
       const request = await images.quote('host-authenticated', input)
@@ -305,13 +331,16 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
       return Promise.all(tasks.map(task => imageTaskView(task, { ...input, requestId: task.requestId }, false)))
     }
     if (operation === 'images/generate') {
-      await authorizeWrites(input)
+      await authorizeWrites(input, input.imageScope !== 'project')
       const result = await images.generate('host-authenticated', input)
-      return saveResult(input, 'image', result.source, () => imageBytes(result))
+      const saved = await saveResult(input, 'image', result.source, () => imageBytes(result))
+      if (input.imageScope !== 'project') return saved
+      return { ...saved, requestId: input.requestId, imageUrl: `${platform}/api/file/previewImage/${config.tenantId}/${saved.fileId}` }
     }
     if (operation === 'video/tasks') {
       await authorizeWrites(input, input.planId !== undefined)
-      return videos.submit('host-authenticated', input)
+      const task = await videos.submit('host-authenticated', input)
+      return input.videoScope === 'project' ? videoTaskView(input, task) : task
     }
     if (operation === 'video/remake-transcript')
       return videos.transcript('host-authenticated', input)
@@ -322,19 +351,7 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
           const consumption = await billing.consumption({ ...input, requestId: task.requestId }, 'video')
           if (consumption) task = { ...task, consumption }
         }
-        if (task.status !== 'succeeded')
-          return task
-        let result
-        try {
-          result = JSON.parse(await readFile(uploadPath({ ...input, requestId: task.requestId }, 'video'), 'utf8')).result
-        }
-        catch (error) {
-          if (error.code !== 'ENOENT')
-            throw error
-        }
-        return result
-          ? { ...task, videoUrl: `${platform}/api/file/dowloadFile/${config.tenantId}/${result.fileId}`, videoRefId: result.relationId, videoFileId: result.fileId }
-          : { ...task, videoUrl: '', status: 'upload_pending', error: '视频生成完成，请刷新任务继续上传到项目素材。' }
+        return videoTaskView(input, task)
       }))
     }
     if (operation === 'video/refresh') {
@@ -364,7 +381,7 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
           }
           return { bytes, mime: 'video/mp4', dimensions: {} }
         })
-        return { ...result, videoUrl: `${platform}/api/file/dowloadFile/${config.tenantId}/${saved.fileId}`, videoRefId: saved.relationId, videoFileId: saved.fileId }
+        return deliveredVideo(input, result, saved)
       }
       catch (error) { return { ...result, videoUrl: '', status: 'upload_failed', error: `视频已生成但上传未完成：${error.message} 请刷新任务继续上传，不要重新生成。` } }
     }
@@ -372,7 +389,7 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
   }
   const runtime = {
     /** 同一项目请求在进程内串行复用，落盘记录负责重启后的付费请求和上传恢复。 */
-    async run(operation, input = {}) {
+    async run(route, body = {}) {
       if (closing)
         throw new Error('Harness 媒体插件正在停止，请稍后重试。')
       const scope = await auth.currentScopeKey()
@@ -380,21 +397,39 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
         throw new Error('Harness 媒体插件正在停止，请稍后重试。')
       if (!scope)
         throw new Error('请先登录 Harness。')
-      const key = JSON.stringify([scope, operation, input.projectId, input.planId, input.spaceId, input.requestId, input.taskIds, ...(['images/generate', 'images/tasks'].includes(operation) ? [input.prompt, input.size, input.referenceIds, input.model] : []), ...(operation === 'video/tasks' ? [input.batchId] : []), ...(operation.startsWith('white-background/') ? [input.materialId, input.prompt] : [])])
+      // Only the dedicated route can select project-only authorization.
+      if (body?.imageScope !== undefined) throw new Error('生图范围由接口决定，请移除 imageScope。')
+      if (body?.referenceFileIds !== undefined) throw new Error('请使用 referenceUrls 传入低代码上传地址。')
+      if (body?.videoScope !== undefined) throw new Error('视频范围由接口决定，请移除 videoScope。')
+      const projectVideo = projectVideoRoutes.get(route)
+      const general = route === 'images/general' || Boolean(projectVideo)
+      if (!general && route.startsWith('images/') && body?.referenceUrls !== undefined)
+        throw new Error('仅通用生图 images/general 支持 referenceUrls。')
+      const input = projectVideo ? parseProjectVideo(body, projectVideo, platform, config.tenantId)
+        : general ? parseProjectImage(body, defaultImageModel, platform, config.tenantId) : body
+      const operation = projectVideo ? (projectVideo === 'submit' ? 'video/tasks' : 'video/' + projectVideo)
+        : general ? 'images/generate' : route
+      const key = JSON.stringify([scope, route, input.projectId, input.planId, input.spaceId, input.requestId, input.taskIds, ...(['images/generate', 'images/tasks'].includes(operation) ? [input.prompt, input.size, input.referenceIds, input.referenceFileIds, input.model] : []), ...(operation === 'video/tasks' ? [input.batchId, projectVideo ? input.fingerprint : undefined] : []), ...(operation.startsWith('white-background/') ? [input.materialId, input.prompt] : [])])
       if (!active.has(key)) {
         active.set(key, owners.run(scope, async () => {
           const scenario = operation.startsWith('images/') ? 'image' : 'video'
           const metered = billing && ['images/generate', 'images/tasks', 'images/refresh', 'video/tasks', 'video/refresh'].includes(operation) && !input.taskIds
           const binding = metered ? await billing.beginMedia(input) : undefined
           const parameters = scenario === 'image'
-            ? { ...(Array.isArray(input.referenceIds) ? { imageOperation: input.referenceIds.length ? 'edit' : 'generation' } : {}),
+            ? { ...(Array.isArray(input.referenceIds) ? { imageOperation: imageReferenceCount(input) ? 'edit' : 'generation' } : {}),
                 ...(input.size ? { imageSize: input.size } : {}) } : {}
-          // 首次提交前固定操作者和价格，恢复查询不重新采用当日售价。
-          if (binding && ['images/tasks', 'images/generate', 'video/tasks'].includes(operation))
-            await billing.media(input, binding, scenario, { status: 'submitting', ...(scenario === 'image' ? { provider: 'ark', model: input.model || defaultImageModel } : {}) }, parameters)
+          const recordSubmission = async task => {
+            if (binding) await billing.media(input, binding, scenario, { status: 'submitting',
+              ...(task && { model: task.model, provider: task.provider }),
+              ...(scenario === 'image' ? { provider: 'ark', model: input.model || defaultImageModel } : {}) }, parameters)
+          }
+          // Project-only submissions pin the first caller and price after checking project and reference access.
+          if (!general && ['images/tasks', 'images/generate', 'video/tasks'].includes(operation))
+            await recordSubmission()
           let result
-          try { result = await execute(operation, input) }
+          try { result = await execute(operation, input, general ? recordSubmission : undefined) }
           catch (error) {
+            if (general && error instanceof Error) error.requestId = input.requestId
             if (binding && error.task) await billing.media(input, binding, scenario, error.task, parameters)
             throw error
           }
@@ -403,7 +438,7 @@ export function createHarnessMediaRuntime(config, auth, keys, inspectImage, fetc
             // 同步生图返回的是已上传素材引用，转为与异步图片一致的完成回执再计量。
             const task = operation === 'images/generate'
               ? { status: 'succeeded', provider: result.generation?.model?.startsWith('gpt-image-') ? 'gpt-image' : 'ark', model: result.generation?.model,
-                  imageInputCount: result.generation?.referenceIds?.length,
+                  imageInputCount: imageReferenceCount(result.generation),
                   providerAccountRef: result.generation?.providerAccountRef, createdAt: result.generation?.createdAt, result } : result
             const actualParameters = operation === 'images/generate'
               ? { ...billingParameters, imagePixels: result.width * result.height, imageSize: `${result.width}x${result.height}` } : billingParameters

@@ -1,0 +1,71 @@
+- dialog "技能管理":
+  - heading "技能管理" [level=2]
+  - button "关闭技能管理"
+  - paragraph: 导入时会覆盖当前范围的同名技能
+  - text: 技能范围
+  - tablist "技能范围":
+    - tab "我的技能"
+    - tab "内置技能" [selected]
+  - text: 所有用户均可使用，仅管理员可以导入或删除。
+  - region "已安装技能":
+    - heading "已安装技能" [level=3]
+    - strong: replacement-demo
+    - text: 旧版测试技能说明
+    - button "删除 replacement-demo"
+    - strong: seed-0
+    - text: 旧版测试技能说明
+    - button "删除 seed-0"
+    - strong: seed-1
+    - text: 旧版测试技能说明
+    - button "删除 seed-1"
+    - strong: seed-2
+    - text: 旧版测试技能说明
+    - button "删除 seed-2"
+    - strong: seed-3
+    - text: 旧版测试技能说明
+    - button "删除 seed-3"
+    - strong: seed-4
+    - text: 旧版测试技能说明
+    - button "删除 seed-4"
+    - strong: seed-5
+    - text: 旧版测试技能说明
+    - button "删除 seed-5"
+    - strong: seed-6
+    - text: 旧版测试技能说明
+    - button "删除 seed-6"
+    - strong: seed-7
+    - text: 旧版测试技能说明
+    - button "删除 seed-7"
+    - strong: seed-8
+    - text: 旧版测试技能说明
+    - button "删除 seed-8"
+    - strong: seed-9
+    - text: 旧版测试技能说明
+    - button "删除 seed-9"
+  - button "选择文件夹"
+  - button "选择 ZIP 包"
+  - button "清除所选"
+  - status: 已选 8 个技能包
+  - checkbox "全选" [checked=mixed]
+  - text: 全选
+  - group "已选 8 个技能包":
+    - checkbox "dropped-one" [checked]
+    - text: dropped-one
+    - checkbox "dropped-two" [checked]
+    - text: dropped-two
+    - checkbox "dropped-archive.zip" [checked]
+    - text: dropped-archive.zip
+    - checkbox "folder-one" [checked]
+    - text: folder-one
+    - checkbox "folder-two" [checked]
+    - text: folder-two
+    - checkbox "skip-this-folder"
+    - text: skip-this-folder
+    - checkbox "collected-archive.zip" [checked]
+    - text: collected-archive.zip
+    - checkbox "replacement-demo.zip" [checked]
+    - text: replacement-demo.zip
+    - checkbox "second-skill.zip" [checked]
+    - text: second-skill.zip
+  - button "取消"
+  - button "导入技能"

@@ -3,12 +3,13 @@
 import type {} from '@deepseek-ai/dsh-agent-default-model'
 import type {} from '@deepseek-ai/dsh-api-session-controller'
 import { once } from 'node:events'
-import { readdir } from 'node:fs/promises'
+import { mkdir, readdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { createServer, type Server } from 'node:http'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import type { Browser, Page } from 'playwright'
 import { chromium } from 'playwright'
+import { zipSync } from 'fflate'
 import { afterAll, beforeAll, describe, expect, it, onTestFailed } from 'vitest'
 import type {} from '@deepseek-ai/dsh-client-modules'
 import type {} from '@deepseek-ai/dsh-permission-presets'
@@ -28,6 +29,7 @@ const SNAPSHOT_DIR = fileURLToPath(new URL('./expected/jdcloud-ordinary-user', i
 const ORDINARY_USER_EXPECTED = join(SNAPSHOT_DIR, 'controls.expected.md')
 const SESSION_CONTROLS_EXPECTED = join(SNAPSHOT_DIR, 'session-controls.expected.md')
 const LOWCODE_ACTIONS_EXPECTED = join(SNAPSHOT_DIR, 'lowcode-actions.expected.md')
+const SKILL_MANAGER_EXPECTED = join(SNAPSHOT_DIR, 'skill-manager.expected.md')
 const JDCLOUD_PERMISSION_OVERLAY = fileURLToPath(
   new URL('./jdcloud-ordinary-user-permission.overlay.yml', import.meta.url),
 )
@@ -387,11 +389,128 @@ describe('web e2e: JDCloud ordinary-user controls', () => {
     }
   }, 60_000)
 
+  it('manages the account Skills before selecting a Session and replaces existing packages in one upload', async () => {
+    jdcloud.setAdministrator(true)
+    const adminPage = await browser.newPage({ viewport: { width: 1280, height: 620 }, locale: ZH_BROWSER_LOCALE })
+    try {
+      await adminPage.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
+      await adminPage.getByLabel('服务地址').fill(jdcloud.baseUrl)
+      await adminPage.getByLabel('账号').fill('administrator')
+      await adminPage.getByLabel('密码').fill('secret')
+      await adminPage.getByRole('button', { name: '登录', exact: true }).click()
+      await adminPage.getByRole('textbox', { name: '选择工作区' }).waitFor()
+      const initialSessions = scaffold.ctx.agents.list().length
+      const skillName = 'replacement-demo'
+      const sharedDir = join(scaffold.workspaceCwd, '.jdcloud-users', '.dsh', 'skills')
+      const describeSkill = (name: string, description: string) => `---\nname: ${name}\ndescription: ${description}\n---\n`
+      for (const name of [skillName, ...Array.from({ length: 10 }, (_, index) => `seed-${index}`)]) {
+        const directory = join(sharedDir, name)
+        await mkdir(directory, { recursive: true })
+        await writeFile(join(directory, 'SKILL.md'), describeSkill(name, '旧版测试技能说明'))
+      }
+      await writeFile(join(sharedDir, skillName, 'old.txt'), '旧文件')
+      await adminPage.getByRole('button', { name: '设置', exact: true }).click()
+      const settings = adminPage.getByRole('dialog', { name: '设置', exact: true })
+      await settings.getByRole('button', { name: '技能', exact: true }).click()
+      await settings.getByRole('button', { name: '管理技能', exact: true }).click()
+      const manager = adminPage.getByRole('dialog', { name: '技能管理', exact: true })
+      await manager.getByRole('tab', { name: '内置技能', exact: true }).click()
+      const installed = manager.getByRole('region', { name: '已安装技能', exact: true }).locator('[tabindex="0"]')
+      const last = installed.getByRole('button', { name: '删除 seed-9', exact: true })
+      for (const viewport of [{ width: 1280, height: 620 }, { width: 390, height: 660 }]) {
+        await adminPage.setViewportSize(viewport)
+        expect(await installed.evaluate(list => list.scrollHeight > list.clientHeight)).toBe(true)
+        await last.scrollIntoViewIfNeeded()
+        expect(await installed.evaluate(list => list.scrollTop)).toBeGreaterThan(0)
+        for (const name of ['选择 ZIP 包', '导入技能']) {
+          const button = await manager.getByRole('button', { name, exact: true }).boundingBox()
+          expect(button).not.toBeNull()
+          expect(button!.y + button!.height).toBeLessThan(viewport.height)
+        }
+      }
+
+      const archive = (name: string, description: string) => ({
+        name: `${name}.zip`, mimeType: 'application/zip',
+        buffer: Buffer.from(zipSync({ [`${name}/SKILL.md`]: Buffer.from(describeSkill(name, description)) })),
+      })
+      const dropRoot = join(scaffold.workspaceCwd, 'dropped-skills')
+      const dropped: string[] = []
+      for (const name of ['dropped-one', 'dropped-two']) {
+        const folder = join(dropRoot, name)
+        await mkdir(folder, { recursive: true })
+        await writeFile(join(folder, 'SKILL.md'), describeSkill(name, '拖入的技能文件夹'))
+        dropped.push(folder)
+      }
+      const droppedZip = archive('dropped-archive', '拖入的 ZIP 包')
+      const droppedArchive = join(dropRoot, droppedZip.name)
+      await writeFile(droppedArchive, droppedZip.buffer)
+      const dropPrompt = manager.getByText('拖入多个技能文件夹或 ZIP 包', { exact: true })
+      await dropPrompt.scrollIntoViewIfNeeded()
+      const point = await dropPrompt.evaluate((element) => {
+        const box = element.getBoundingClientRect()
+        const x = Math.round(box.left + box.width / 2)
+        const y = Math.round(box.top + box.height / 2)
+        return { x, y, hit: element.contains(document.elementFromPoint(x, y)) }
+      })
+      expect(point.hit).toBe(true)
+      const dragSession = await adminPage.context().newCDPSession(adminPage)
+      const data = { items: [], files: [...dropped, droppedArchive], dragOperationsMask: 1 }
+      for (const type of ['dragEnter', 'dragOver', 'drop'] as const) {
+        await dragSession.send('Input.dispatchDragEvent', { type, x: point.x, y: point.y, data })
+      }
+      await expect.poll(() => manager.innerText(), { timeout: 10_000 }).toContain('已选 3 个技能包')
+
+      const batch = join(scaffold.workspaceCwd, 'incoming-skills')
+      for (const name of ['folder-one', 'folder-two', 'skip-this-folder']) {
+        const folder = join(batch, name)
+        await mkdir(folder, { recursive: true })
+        await writeFile(join(folder, 'SKILL.md'), describeSkill(name, '从上级文件夹发现的技能'))
+      }
+      const discoveredZip = archive('collected-archive', '和文件夹放在一起的 ZIP 包')
+      await writeFile(join(batch, discoveredZip.name), discoveredZip.buffer)
+      const [folderChooser] = await Promise.all([
+        adminPage.waitForEvent('filechooser'),
+        manager.getByRole('button', { name: '选择文件夹', exact: true }).click(),
+      ])
+      await folderChooser.setFiles(batch)
+      await manager.getByRole('checkbox', { name: 'skip-this-folder', exact: true }).uncheck()
+      await manager.getByText('已选 6 个技能包', { exact: true }).waitFor()
+
+      const [zipChooser] = await Promise.all([
+        adminPage.waitForEvent('filechooser'),
+        manager.getByRole('button', { name: '选择 ZIP 包', exact: true }).click(),
+      ])
+      expect(zipChooser.isMultiple()).toBe(true)
+      await zipChooser.setFiles([
+        archive(skillName, '新版测试技能说明'),
+        archive('second-skill', '批量安装的另一个技能'),
+      ])
+      await manager.getByText('已选 8 个技能包', { exact: true }).waitFor()
+      await adminPage.screenshot({ path: '.artifacts/jdcloud-skill-manager.png' })
+      const snapshot = await captureStableAria(adminPage, '[role="dialog"][aria-label="技能管理"]', scaffold.workspaceCwd)
+      await compareOrRefreshGolden(SKILL_MANAGER_EXPECTED, snapshot, MODE)
+      await manager.getByRole('button', { name: '导入技能', exact: true }).click()
+      await manager.waitFor({ state: 'hidden' })
+      expect(await readFile(join(sharedDir, skillName, 'SKILL.md'), 'utf8')).toContain('新版测试技能说明')
+      expect(await readdir(join(sharedDir, skillName))).toEqual(['SKILL.md'])
+      expect(await readFile(join(sharedDir, 'second-skill', 'SKILL.md'), 'utf8')).toContain('批量安装的另一个技能')
+      for (const name of ['folder-one', 'folder-two', 'collected-archive', 'dropped-one', 'dropped-two', 'dropped-archive']) {
+        expect(await readFile(join(sharedDir, name, 'SKILL.md'), 'utf8')).toContain(`name: ${name}`)
+      }
+      await expect(stat(join(sharedDir, 'skip-this-folder'))).rejects.toMatchObject({ code: 'ENOENT' })
+      expect(scaffold.ctx.agents.list()).toHaveLength(initialSessions)
+    } finally {
+      await adminPage.close()
+      jdcloud.setAdministrator(false)
+    }
+  }, 60_000)
+
   it.skipIf(MODE === 'record')('keeps the fixture inventory closed', async () => {
     await assertFixtureInventory(SNAPSHOT_DIR, [
       'controls.expected.md',
       'lowcode-actions.expected.md',
       'session-controls.expected.md',
+      'skill-manager.expected.md',
       'view-actions.expected.md',
     ])
   })

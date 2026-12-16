@@ -4,8 +4,9 @@ import { createHash } from 'node:crypto'
 import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { join, resolve } from 'node:path'
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write'
+import { ApiError, appendUploadedImages, imageMime, projectRequest, requestIdPattern, uploadedImageIds } from './project-media.mjs'
 import { confirmedStoryboardUpstream } from './upstream.mjs'
-import { isImageGenerationRequest } from './image-generation.mjs'
+import { isImageGenerationRequest, mediaReceiptIdentity } from './image-generation.mjs'
 import { imagePrompt } from './image-prompts.mjs'
 import { createSeedreamTasks, SEEDREAM_MODELS } from './seedream.mjs'
 import { normalizeMaterialAuthorization } from './material-authorization.mjs'
@@ -13,11 +14,23 @@ import { normalizeMaterialAuthorization } from './material-authorization.mjs'
 const MENU = { project: '6ad81c131f280486bb45ac3f', plan: '6ad81c871f280486bb45ac49', shot: '6ad81c871f280486bb45ac4b', material: '6ad81c871f280486bb45ac43', relation: '6ad81c871f280486bb45ac45', space: '6adb0fbec3ca9f3dcdaf499a', member: '6adb0fbec3ca9f3dcdaf499d' }
 const id = value => typeof value === 'string' && /^[a-f0-9]{24}$/iu.test(value)
 const parse = value => typeof value === 'string' ? JSON.parse(value) : value
-class ApiError extends Error {
-  constructor(message, status = 400) {
-    super(message)
-    this.status = status
-  }
+
+/**
+ * Resolve a project image request before account reservation or metering.
+ * @param value - External JSON. Omitting requestId starts a new generation on each call.
+ * @param defaultModel - Configured model when the caller omits model.
+ * @param platform - Configured JDCloud origin for uploaded files.
+ * @param tenantId - Tenant that must own every uploaded file.
+ * @returns A project request with a stable ID and project references ordered before uploaded files.
+ */
+export function parseProjectImage(value, defaultModel, platform, tenantId) {
+  const { scope, params: fields } = projectRequest(value)
+  const { model = defaultModel, referenceIds = [], referenceUrls = [], ...params } = fields
+  if (typeof params.size !== 'string' || !isImageGenerationRequest({ ...params, model, referenceIds }))
+    throw new ApiError('通用生图参数无效，请核对提示词、模型、尺寸和项目参考图 ID。')
+  const referenceFileIds = uploadedImageIds(referenceUrls, referenceIds.length, 10, platform, tenantId)
+  return { ...scope, model, prompt: params.prompt, size: params.size, referenceIds,
+    referenceFileIds, imageScope: 'project' }
 }
 
 const authorization = apiKey => `Bearer ${apiKey.trim().replace(/^Bearer\s+/iu, '')}`
@@ -45,13 +58,8 @@ async function postImage(apiKey, model, input, references, asynchronous, transpo
   return data
 }
 
-/** 根据实际文件头识别图片，最终解码与尺寸检查仍由 Harness 附件服务执行。 */
 function encodedImage(bytes) {
-  const mime = bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
-    ? 'image/png'
-    : bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
-      ? 'image/jpeg'
-      : bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP' ? 'image/webp' : ''
+  const mime = imageMime(bytes)
   if (!mime)
     throw new ApiError('返回内容不是 PNG、JPEG 或 WebP 图片。', 502)
   return { b64: bytes.toString('base64'), mime }
@@ -73,9 +81,9 @@ export function createImageService(env, transport = fetch) {
   const directory = resolve(env.CREATION_STUDIO_IMAGE_STATE_DIR || '.creation-studio/images')
   const retryLimit = env.CREATION_STUDIO_IMAGE_RETRY_LIMIT ?? 4
   const taskPath = input => {
-    if (!/^[a-zA-Z0-9-]{8,100}$/u.test(input.requestId || ''))
+    if (!requestIdPattern.test(input.requestId || ''))
       throw new ApiError('图片请求编号无效。')
-    return join(directory, `${createHash('sha256').update(JSON.stringify([tenant, input.spaceId, input.projectId, input.planId, input.requestId])).digest('hex')}.json`)
+    return join(directory, `${createHash('sha256').update(JSON.stringify(mediaReceiptIdentity(tenant, input))).digest('hex')}.json`)
   }
   async function readTask(input) {
     try { return JSON.parse(await readFile(taskPath(input), 'utf8')) }
@@ -123,13 +131,6 @@ export function createImageService(env, transport = fetch) {
       || space?._id !== input.spaceId || space.status === 'inactive') {
       throw new ApiError('项目、空间或当前采纳方案不可用。', 403)
     }
-    const remake = parse(project.specification)?.videoRemake
-    if (input.planId === undefined
-      ? remake?.version !== 1 || !id(remake.sourceRefId) || Boolean(project.adoptedPlanId)
-      : project.adoptedPlanId !== input.planId || plan?._id !== input.planId
-        || plan.projectId !== input.projectId || plan.spaceId !== input.spaceId) {
-      throw new ApiError('项目、空间或当前采纳方案不可用。', 403)
-    }
     if (space.ownerUserId !== user.id) {
       const members = await rows(token, MENU.member, [filter('spaceId', input.spaceId), filter('userId', user.id)])
       if (!members.some(member => member.spaceId === input.spaceId && member.userId === user.id
@@ -137,7 +138,16 @@ export function createImageService(env, transport = fetch) {
         throw new ApiError('当前角色不能生成图片。', 403)
       }
     }
-    if (input.planId === undefined) return user.id
+    if (input.imageScope === 'project') return user.id
+    if (input.planId === undefined) {
+      const remake = parse(project.specification)?.videoRemake
+      if (remake?.version !== 1 || !id(remake.sourceRefId) || project.adoptedPlanId)
+        throw new ApiError('项目、空间或当前采纳方案不可用。', 403)
+      return user.id
+    }
+    if (project.adoptedPlanId !== input.planId || plan?._id !== input.planId
+      || plan.projectId !== input.projectId || plan.spaceId !== input.spaceId)
+      throw new ApiError('项目、空间或当前采纳方案不可用。', 403)
     const shots = (await rows(token, MENU.shot, [filter('spaceId', input.spaceId), filter('projectId', input.projectId), filter('planId', input.planId)]))
       .sort((left, right) => Number(left.sortOrder) - Number(right.sortOrder))
     const requirement = { ...project, specification: parse(project.specification), caseIds: parse(project.caseIds || '[]'), _meta: { schemaVersion: '1.0', artifactType: 'creation-studio-requirement-intake', syncStatus: 'synced', tenantId: tenant, projectId: input.projectId, spaceId: input.spaceId, revision: Number(project.formRevision), baseRevision: Number(project.formRevision) } }
@@ -160,11 +170,20 @@ export function createImageService(env, transport = fetch) {
     return { url: `${platform}/api/file/previewImage/${tenant}/${source.fileId}`,
       mime: source.mime, name: source.originalName || 'reference.png', fileId: source.fileId, revision: source.revision }
   }
+  /** Resolve project relations first and verify fresh uploads using the current caller's file access. */
+  async function resolveReferences(token, input) {
+    const references = []
+    for (const relationId of input.referenceIds) references.push(await referenceData(token, input, relationId))
+    if (input.imageScope !== 'project') return references
+    await appendUploadedImages(references, input.referenceFileIds, transport, platform, tenant)
+    return references
+  }
   // Seedream 的同步供应商请求由 Host 托管，页面仍使用原来的异步任务与上传入口。
   const seedream = createSeedreamTasks({
-    authorize, referenceData, readTask, storeTask, pool: env.PROVIDER_ACCOUNTS,
+    authorize, resolveReferences, readTask, storeTask, pool: env.PROVIDER_ACCOUNTS,
     background: env.IMAGE_BACKGROUND, transport, validate: isImageGenerationRequest, defaultModel: env.SEEDREAM_MODEL,
     async createTask(input, task) {
+      await env.BEFORE_IMAGE_CREATE?.()
       await mkdir(directory, { recursive: true, mode: 0o700 })
       try { await writeFile(taskPath(input), JSON.stringify(task), { flag: 'wx', mode: 0o600 }); return true }
       catch (error) { if (error.code === 'EEXIST') return false; throw error }
@@ -294,7 +313,8 @@ export function createImageService(env, transport = fetch) {
     const tasks = []
     for (const file of files.filter(value => /^[a-f0-9]{64}\.json$/u.test(value))) {
       const task = JSON.parse(await readFile(join(directory, file), 'utf8'))
-      if (task.tenantId === tenant && task.projectId === input.projectId && task.planId === input.planId && task.spaceId === input.spaceId)
+      if (task.tenantId === tenant && task.projectId === input.projectId && task.planId === input.planId
+        && task.imageScope === input.imageScope && task.spaceId === input.spaceId)
         tasks.push({ ...task, result: task.result ? { source: task.result.source } : undefined })
     }
     return tasks

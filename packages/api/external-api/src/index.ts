@@ -5,18 +5,14 @@ import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent'
-import type {} from '@deepseek-ai/dsh-api-session-controller'
+import { skillFilesFromZip } from '@deepseek-ai/dsh-api-session-controller'
 import {
-  SKILL_INSTALL_MAX_FILES,
-  SKILL_INSTALL_MAX_FILE_BYTES,
-  SKILL_INSTALL_MAX_TOTAL_BYTES,
   type AccountSkillDeleteRequest,
   type AccountSkillInstallRequest,
   type SessionFollowFrame,
   type SessionHistoryRecord,
   type PromptContentPart,
   type SessionRequestId,
-  type SkillInstallFile,
 } from '@deepseek-ai/dsh-api-session-controller/types'
 import type {} from '@deepseek-ai/dsh-api-workspace-controller'
 import type {} from '@deepseek-ai/dsh-api-workspace-files'
@@ -30,7 +26,6 @@ import type {} from '@deepseek-ai/dsh-user-questions'
 import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types'
 import { RemoteError, remoteErrorOf } from '@deepseek-ai/dsh-typert-protocol'
 import type { WorkspaceId } from '@deepseek-ai/dsh-workspace/types'
-import { unzipSync } from 'fflate'
 import { copyWorkspaceDirectory } from './workspace-copy.ts'
 
 export const name = 'external-api'
@@ -875,69 +870,14 @@ async function skillArchiveUpload(request: Request): Promise<AccountSkillInstall
   const archive = archives[0]
   if (!archive.name.toLowerCase().endsWith('.zip')) throw badRequest('file name must end with .zip')
   if (archive.size === 0) throw badRequest('ZIP file must not be empty')
-  return {
-    scope,
-    files: skillFilesFromZip(new Uint8Array(await archive.arrayBuffer())),
-  }
-}
-
-/** Expand one bounded Skill ZIP and remove its optional wrapping directory. */
-function skillFilesFromZip(archive: Uint8Array): readonly SkillInstallFile[] {
-  let declaredFiles = 0
-  let declaredBytes = 0
-  let expanded: Record<string, Uint8Array>
+  const bytes = new Uint8Array(await archive.arrayBuffer())
   try {
-    expanded = unzipSync(archive, {
-      filter: (file) => {
-        if (file.name.endsWith('/')) return false
-        declaredFiles += 1
-        if (declaredFiles > SKILL_INSTALL_MAX_FILES) {
-          throw badRequest(`ZIP archive exceeds ${String(SKILL_INSTALL_MAX_FILES)} files`)
-        }
-        if (file.originalSize > SKILL_INSTALL_MAX_FILE_BYTES) {
-          throw badRequest(`ZIP entry "${file.name}" exceeds ${String(SKILL_INSTALL_MAX_FILE_BYTES)} bytes`)
-        }
-        declaredBytes += file.originalSize
-        if (declaredBytes > SKILL_INSTALL_MAX_TOTAL_BYTES) {
-          throw badRequest(`ZIP archive exceeds ${String(SKILL_INSTALL_MAX_TOTAL_BYTES)} expanded bytes`)
-        }
-        return true
-      },
-    })
+    return { scope, files: skillFilesFromZip(bytes) }
   } catch (error: unknown) {
-    if (remoteErrorOf(error) !== undefined) throw error
-    throw badRequest('file must contain a valid ZIP archive', error)
+    const remote = remoteErrorOf(error)
+    if (remote?.code !== 'skill/invalid') throw error
+    throw badRequest(remote.message, error)
   }
-  const entries = Object.entries(expanded)
-  if (entries.length === 0) throw badRequest('ZIP archive contains no files')
-  for (const [path] of entries) {
-    if (!isArchiveFilePath(path)) throw badRequest(`ZIP archive contains an invalid path: ${JSON.stringify(path)}`)
-  }
-  const skillFiles = entries.filter(([path]) => path === 'SKILL.md' || path.endsWith('/SKILL.md'))
-  if (skillFiles.length !== 1) throw badRequest('ZIP archive must contain exactly one SKILL.md')
-  const skillPath = skillFiles[0]?.[0]
-  if (skillPath === undefined) throw badRequest('ZIP archive must contain SKILL.md')
-  const root = skillPath.slice(0, -'SKILL.md'.length)
-  let expandedBytes = 0
-  return entries.map(([path, content]) => {
-    if (!path.startsWith(root)) throw badRequest('every ZIP file must be inside the Skill folder')
-    const relativePath = path.slice(root.length)
-    if (relativePath === '') throw badRequest('ZIP archive contains an empty file path')
-    expandedBytes += content.byteLength
-    if (content.byteLength > SKILL_INSTALL_MAX_FILE_BYTES || expandedBytes > SKILL_INSTALL_MAX_TOTAL_BYTES) {
-      throw badRequest('ZIP expanded content exceeds the Skill upload limits')
-    }
-    return { path: relativePath, contentBase64: Buffer.from(content).toString('base64') }
-  }).sort((left, right) => left.path.localeCompare(right.path))
-}
-
-/** Reject traversal and platform-specific separators before removing the wrapping directory. */
-function isArchiveFilePath(path: string): boolean {
-  return path.length > 0
-    && !path.startsWith('/')
-    && !path.includes('\\')
-    && !path.includes('\0')
-    && path.split('/').every(segment => segment.length > 0 && segment !== '.' && segment !== '..')
 }
 
 function record(value: unknown, name: string): Record<string, unknown> {

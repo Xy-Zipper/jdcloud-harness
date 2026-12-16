@@ -1,13 +1,17 @@
 - dialog "Manage skills":
   - heading "Manage skills" [level=2]
   - button "Close skill manager"
-  - paragraph: View, import, and delete the skill folders this account can manage.
+  - paragraph: Importing replaces skills with the same name in the selected scope.
   - text: Skill scope
   - tablist "Skill scope":
     - tab "Current project" [selected]
   - text: Available only to Sessions in the current project.
-  - strong: web-created-demo
-  - text: Read 1 files
   - button "Choose folder"
+  - button "Choose ZIP files"
+  - button "Clear selection"
+  - status: Selected packages (1)
+  - group "Selected packages (1)":
+    - checkbox "web-created-demo" [checked]
+    - text: web-created-demo
   - button "Cancel"
   - button "Import skill"

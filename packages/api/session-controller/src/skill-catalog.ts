@@ -1,17 +1,20 @@
 /** Session-addressed skill catalog and workspace installer Remote. */
 
-import { lstat, readdir, readFile, realpath, rm } from 'node:fs/promises'
+import { lstat, mkdir, mkdtemp, readdir, readFile, realpath, rm } from 'node:fs/promises'
 import { dirname, join, posix, resolve } from 'node:path'
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-agent-preset-registry/types'
-import { FsError, type FileSystem } from '@deepseek-ai/dsh-fs'
+import { FsError, type FileSystem, type FsTarget } from '@deepseek-ai/dsh-fs'
 import { SessionQueryError } from '@deepseek-ai/dsh-session-query'
 import { isSkillName, isUserInvocable } from '@deepseek-ai/dsh-skill'
 import type {} from '@deepseek-ai/dsh-working-directory'
 import type { ScopeKey } from '@deepseek-ai/dsh-scope'
 import { Remote, RemoteError, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
 import { parse as parseYaml } from 'yaml'
+import { skillFilesFromZip } from './skill-archive.ts'
+import { publishSkillDirectory, removeSkillDirectory } from './skill-install-directory.ts'
 import {
+  SKILL_INSTALL_MAX_ARCHIVE_BYTES,
   SKILL_INSTALL_MAX_BYTES,
   SKILL_INSTALL_MAX_FILES,
   SKILL_INSTALL_MAX_FILE_BYTES,
@@ -19,6 +22,7 @@ import {
   type AccountSkillDeleteRequest,
   type AccountSkillInstallRequest,
   type AccountSkillListValue,
+  type SkillInstallContent,
   type SkillInstallFile,
   type SkillInstallInvalidReason,
   type SkillInstallRequest,
@@ -82,6 +86,7 @@ export class SessionSkillCatalog extends TypertRemoteService {
    * @param signal - Caller cancellation for directory reads.
    * @returns Account Skill metadata and the scopes this account may mutate.
    */
+  @Remote
   async listAccount(signal: AbortSignal): Promise<AccountSkillListValue> {
     this.throwIfCancelled(signal, 'listing')
     const owner = scopeOwner(this.ctx)
@@ -103,6 +108,7 @@ export class SessionSkillCatalog extends TypertRemoteService {
    * @param signal - Caller cancellation checked before each file publication.
    * @returns Installed Skill metadata.
    */
+  @Remote
   async createAccount(request: AccountSkillInstallRequest, signal: AbortSignal): Promise<SkillInstallValue> {
     this.throwIfCancelled(signal, 'installation')
     const owner = scopeOwner(this.ctx)
@@ -114,8 +120,8 @@ export class SessionSkillCatalog extends TypertRemoteService {
         { scope: request.scope },
       )
     }
-    const parsed = parseInstallFolder(request.files)
-    return this.install(request.scope, parsed, access.workspaceRoot, access, undefined, signal)
+    const parsed = parseInstallContent(request)
+    return this.install(request.scope, parsed, access.workspaceRoot, access, { signal, replaceExisting: request.replaceExisting })
   }
 
   /**
@@ -124,6 +130,7 @@ export class SessionSkillCatalog extends TypertRemoteService {
    * @param signal - Caller cancellation checked before removal.
    * @returns Deletion confirmation.
    */
+  @Remote
   async deleteAccount(request: AccountSkillDeleteRequest, signal: AbortSignal): Promise<SkillDeleteValue> {
     return this.deleteManaged(request, undefined, signal)
   }
@@ -218,13 +225,12 @@ export class SessionSkillCatalog extends TypertRemoteService {
       )
     }
     this.throwIfCancelled(signal, 'installation')
-    const parsed = parseInstallFolder(request.files)
-
     const access = await owner?.currentSkillAccess?.()
     const scope = request.scope ?? (access === undefined ? 'project' : 'personal')
     if (!allowedInstallScopes(owner, access).includes(scope)) {
       throw new RemoteError('skill/forbidden', `skill install scope "${scope}" is not authorized`, { scope })
     }
+    const parsed = parseInstallContent(request)
     let cwd: string | undefined
     try {
       using observation = await this.ctx.sessionQuery.observeSession(request.sessionId)
@@ -244,7 +250,9 @@ export class SessionSkillCatalog extends TypertRemoteService {
       )
     }
     if (cwd === undefined) throw invalidSkill('project-cwd', 'the Session has no project cwd')
-    return this.install(scope, parsed, cwd, access, request.sessionId, signal)
+    return this.install(scope, parsed, cwd, access, {
+      sessionId: request.sessionId, signal, replaceExisting: request.replaceExisting,
+    })
   }
 
   private async install(
@@ -252,8 +260,11 @@ export class SessionSkillCatalog extends TypertRemoteService {
     parsed: PreparedInstallFolder,
     cwd: string,
     access: SkillAccess | undefined,
-    sessionId: SkillInstallRequest['sessionId'] | undefined,
-    signal: AbortSignal,
+    { sessionId, signal, replaceExisting }: {
+      sessionId?: SkillInstallRequest['sessionId']
+      signal: AbortSignal
+      replaceExisting: boolean | undefined
+    },
   ): Promise<SkillInstallValue> {
     this.throwIfCancelled(signal, 'installation')
     const owner = scopeOwner(this.ctx)
@@ -278,31 +289,54 @@ export class SessionSkillCatalog extends TypertRemoteService {
       }
     }
 
-    const skillRoot = await fs.resolve(join(root.skillDirectory, parsed.name), { signal })
-    if (!fs.contains(rootTarget, skillRoot)) {
-      throw invalidSkill('path', 'the skill path leaves the selected Skill directory')
+    const sandboxPolicy = {
+      mode: scope === 'built-in' ? 'danger-full-access' as const : 'workspace-write' as const,
+      workspaceRoot: canonicalRoot,
+      ...sessionId === undefined ? {} : { sessionId },
     }
-    if (await fs.stat(skillRoot, signal) !== undefined) throw skillAlreadyExists(parsed.name)
-
-    try {
+    const writeFiles = async (destination: FsTarget): Promise<void> => {
       for (const file of parsed.files) {
         this.throwIfCancelled(signal, 'installation')
-        const target = await fs.resolve(join(fs.processPath(skillRoot), ...file.path.split('/')), { signal })
-        if (!fs.contains(skillRoot, target)) throw invalidSkill('path', 'a skill file path leaves the skill directory')
-        await fs.writeBytes(
-          target,
-          file.content,
-          { kind: 'createIfAbsent' },
-          signal,
-          scope === 'built-in'
-            ? { mode: 'danger-full-access', workspaceRoot: canonicalRoot, ...sessionId === undefined ? {} : { sessionId } }
-            : { mode: 'workspace-write', workspaceRoot: canonicalRoot, ...sessionId === undefined ? {} : { sessionId } },
-        )
+        const target = await fs.resolve(join(fs.processPath(destination), ...file.path.split('/')), { signal })
+        if (!fs.contains(destination, target)) throw invalidSkill('path', 'a Skill file leaves the destination directory')
+        await fs.writeBytes(target, file.content, { kind: 'createIfAbsent' }, signal, sandboxPolicy)
+      }
+    }
+    let staging: { path: string; parent: string } | undefined
+    let skillRoot: string
+    try {
+      const directory = await fs.resolve(root.skillDirectory, { signal })
+      if (!fs.contains(rootTarget, directory)) {
+        throw invalidSkill('path', 'the Skill directory leaves the selected install root')
+      }
+      const parent = fs.processPath(directory)
+      skillRoot = join(parent, parsed.name)
+      if (fs.processPathFromHostPath(parent) === parent) {
+        await mkdir(parent, { recursive: true })
+        if (await realpath(parent) !== parent) throw invalidSkill('path', 'the resolved Skill directory changed')
+        const temporary = await mkdtemp(join(parent, '.skill-import-'))
+        staging = { path: temporary, parent }
+        await writeFiles(await fs.resolve(temporary, { signal }))
+        if (await realpath(parent) !== parent || await realpath(temporary) !== temporary) {
+          throw invalidSkill('path', 'the resolved Skill directory changed before publication')
+        }
+        await publishSkillDirectory(temporary, skillRoot, replaceExisting === true, signal, (error) => {
+          this.ctx.logger.warn('could not remove the previous Skill folder: %s', String(error))
+        })
+      } else {
+        if (scope !== 'project') throw invalidSkill('path', 'account Skills require a Host filesystem')
+        const target = await fs.resolve(skillRoot, { signal })
+        if (!fs.contains(directory, target)) throw invalidSkill('path', 'the Skill folder leaves the install directory')
+        if (await fs.stat(target, signal) !== undefined) {
+          throw new RemoteError('skill/already-exists', 'this filesystem cannot replace an existing Skill folder', { name: parsed.name })
+        }
+        await writeFiles(target)
       }
     } catch (error: unknown) {
+      if (error instanceof RemoteError) throw error
       this.throwIfCancelled(signal, 'installation')
       if (error instanceof FsError && error.code === 'FS_NOT_OBSERVED') {
-        throw skillAlreadyExists(parsed.name, error)
+        throw new RemoteError('skill/already-exists', 'a skill with this name already exists', { name: parsed.name }, { cause: error })
       }
       if (error instanceof FsError && error.code === 'FS_SANDBOX_DENIED') {
         throw new RemoteError(
@@ -313,6 +347,14 @@ export class SessionSkillCatalog extends TypertRemoteService {
         )
       }
       throw new RemoteError('gateway/internal', `skill installation failed: ${String(error)}`, {}, { cause: error })
+    } finally {
+      if (staging !== undefined) {
+        try {
+          if (await realpath(staging.parent) === staging.parent) await rm(staging.path, { force: true, recursive: true })
+        } catch (error: unknown) {
+          this.ctx.logger.warn('could not remove the staged Skill folder: %s', String(error))
+        }
+      }
     }
 
     return {
@@ -320,7 +362,7 @@ export class SessionSkillCatalog extends TypertRemoteService {
         name: parsed.name,
         description: parsed.description,
         modelInvocable: parsed.modelInvocable,
-        path: fs.processPath(await fs.resolve(join(fs.processPath(skillRoot), 'SKILL.md'), { signal })),
+        path: join(skillRoot, 'SKILL.md'),
       },
     }
   }
@@ -370,25 +412,16 @@ export class SessionSkillCatalog extends TypertRemoteService {
     }
     this.throwIfCancelled(signal, 'deletion')
     const root = managedSkillRoot(access, request.scope)
-    let canonicalRoot: string
-    let target: string
     try {
-      canonicalRoot = await realpath(root)
-      const requested = join(canonicalRoot, request.name)
-      const info = await lstat(requested)
-      if (!info.isDirectory() || info.isSymbolicLink()) throw skillNotFound(request.scope, request.name)
-      target = await realpath(requested)
+      const canonicalRoot = await realpath(root)
+      if (request.scope === 'personal') await owner.assertWorkspacePath(canonicalRoot)
+      if (!await removeSkillDirectory(join(canonicalRoot, request.name), signal)) {
+        throw skillNotFound(request.scope, request.name)
+      }
     } catch (error: unknown) {
+      this.throwIfCancelled(signal, 'deletion')
       if (isNodeErrorCode(error, 'ENOENT')) throw skillNotFound(request.scope, request.name)
       if (error instanceof RemoteError) throw error
-      throw new RemoteError('gateway/internal', `skill deletion failed: ${String(error)}`, {}, { cause: error })
-    }
-    if (dirname(target) !== canonicalRoot) throw invalidSkill('path', 'the Skill folder leaves its managed directory')
-    this.throwIfCancelled(signal, 'deletion')
-    try {
-      await rm(target, { recursive: true, force: false })
-    } catch (error: unknown) {
-      if (isNodeErrorCode(error, 'ENOENT')) throw skillNotFound(request.scope, request.name)
       throw new RemoteError('gateway/internal', `skill deletion failed: ${String(error)}`, {}, { cause: error })
     }
     return { deleted: true, scope: request.scope, name: request.name }
@@ -526,16 +559,6 @@ function invalidSkill(reason: SkillInstallInvalidReason, message: string): Remot
   return new RemoteError('skill/invalid', message, { reason })
 }
 
-/** Build the stable refusal returned when an installed skill directory already exists. */
-function skillAlreadyExists(name: string, cause?: unknown): RemoteError {
-  return new RemoteError(
-    'skill/already-exists',
-    `skill "${name}" already exists`,
-    { name },
-    cause === undefined ? undefined : { cause },
-  )
-}
-
 /** Build the stable refusal returned when a managed Skill folder is absent. */
 function skillNotFound(scope: SkillManagedScope, name: string): RemoteError {
   return new RemoteError('skill/not-found', `skill "${name}" was not found in scope "${scope}"`, { scope, name })
@@ -543,6 +566,17 @@ function skillNotFound(scope: SkillManagedScope, name: string): RemoteError {
 
 function isNodeErrorCode(error: unknown, code: string): boolean {
   return error instanceof Error && Reflect.get(error, 'code') === code
+}
+
+function parseInstallContent(content: SkillInstallContent): PreparedInstallFolder {
+  if (content.files !== undefined) return parseInstallFolder(content.files)
+  const encoded = content.archiveBase64
+  if (encoded.length > Math.ceil(SKILL_INSTALL_MAX_ARCHIVE_BYTES / 3) * 4 || encoded.length % 4 !== 0) {
+    throw invalidSkill('invalid-archive', 'the Skill ZIP is too large or is not canonical Base64')
+  }
+  const archive = Buffer.from(encoded, 'base64')
+  if (archive.toString('base64') !== encoded) throw invalidSkill('invalid-archive', 'the Skill ZIP is not canonical Base64')
+  return parseInstallFolder(skillFilesFromZip(archive))
 }
 
 /** Validate one browser-selected folder and decode its required root SKILL.md. */
@@ -589,13 +623,8 @@ function parseInstallFolder(files: readonly SkillInstallFile[]): PreparedInstall
     )
   }
   const parsed = parseInstallSkill(content)
-  // Publish SKILL.md last so an interrupted copy is not discovered as an installed skill.
-  const ordered = decodedFiles.sort((left, right) => {
-    if (left.path === 'SKILL.md') return 1
-    if (right.path === 'SKILL.md') return -1
-    return left.path.localeCompare(right.path)
-  })
-  return { ...parsed, files: ordered }
+  // Project providers without directory swaps expose the Skill when SKILL.md appears.
+  return { ...parsed, files: [...decodedFiles.filter(file => file !== skillFile), skillFile] }
 }
 
 /** Decode the canonical padded Base64 carried by the JSON Remote request. */
@@ -617,8 +646,9 @@ function decodeInstallFile(file: SkillInstallFile): Uint8Array {
 
 /** Accept only normalized slash-separated paths below the selected folder root. */
 function isInstallFilePath(path: string): boolean {
-  if (path.length === 0 || path.includes('\\') || path.includes('\0') || posix.isAbsolute(path)) return false
-  return path.split('/').every(segment => segment.length > 0 && segment !== '.' && segment !== '..')
+  if (path.length === 0 || path.includes('\\') || path.includes('\0') || path.includes(':') || posix.isAbsolute(path)) return false
+  return path.split('/').every(segment => segment.length > 0 && segment !== '.' && segment !== '..'
+    && (process.platform !== 'win32' || !/[. ]$/u.test(segment)))
 }
 
 /** Parse and validate the metadata needed by the human-facing installer. */

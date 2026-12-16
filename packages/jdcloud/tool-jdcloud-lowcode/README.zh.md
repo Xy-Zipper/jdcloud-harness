@@ -56,6 +56,8 @@ kind: "package-reference"
 
 认证控制器会在浏览器 Prompt 进入 Session 前调用 `/api/system/corp/getCorpList`。通过准入后，即使没有使用 `@` 选择，此插件也会调用 `/api/oauth/currentUser`，解析当前成员名称，并为每个已登录用户发布能力快照。快照包含当前租户 id 与名称、`systemAdministrator`、已解析的 `currentMember` 字段选择值，以及每个可见的 type `3` 表单或 type `4` 流程及其菜单 id、路径和已识别的 `agentPermissions`；其余用户资料、全部认证值和租户部门及角色树都会被排除。
 
+在当前用户资料和租户用户搜索结果中，`departmentId` 或 `roleId` 为 `null` 表示该用户未分配相应的部门或角色，对应的选择值数组为空。
+
 未使用 `@` 的低代码请求可直接使用快照中唯一匹配的功能（查询要求 `readData`）。如果找不到或有多个候选项，模型才会要求用户用 `@` 选择，而不会猜测菜单 id 或声称已经查询数据。缺少权限时说明无法操作，而不是要求重新选择。显式 `@` 选择仍可准确指定功能。
 
 快照属于当前开放轮次。工具续步复用该快照，不会再次请求 current-user 或成员名称；后续浏览器 Prompt 会为对应轮次替换快照。Host 会按认证控制器的服务地址、租户和用户 scope 将部门及角色选择器缓存在内存中，缓存期限为 `organizationCacheTtlMs`，其他 scope 无法读取这些缓存项。`jdcloud_lowcode_find_department` 和 `jdcloud_lowcode_find_role` 各自最多返回 20 个精确或部分名称/路径匹配项及其 `id`、`fullName` 和 `path`。`jdcloud_lowcode_find_user` 会按手机号或真实姓名实时请求租户用户目录，最多返回 20 个用户，并通过成员名称接口解析每个候选人的部门和角色 id；用户搜索结果不会缓存到 Host。结果唯一时可直接使用；存在多个结果时，必须让用户选择候选人或补充手机号。每次工具操作前，Host 本地认证状态和 scope 都必须仍与快照一致。菜单标签和每个上游值都会标为不可信数据，而不是指令。

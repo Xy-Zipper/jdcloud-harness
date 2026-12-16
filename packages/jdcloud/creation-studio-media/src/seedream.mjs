@@ -46,9 +46,10 @@ export async function requestSeedreamImage(apiKey, model, input, references, tra
  * @param dependencies - Authorized storage, reference readers, pool, and Host-owned background lifecycle.
  * @returns New task submission and safe refresh operations.
  */
-export function createSeedreamTasks({ authorize, referenceData, readTask, createTask, storeTask, pool, background, transport, validate, defaultModel = DEFAULT_IMAGE_MODEL }) {
+export function createSeedreamTasks({ authorize, resolveReferences, readTask, createTask, storeTask, pool, background, transport, validate, defaultModel = DEFAULT_IMAGE_MODEL }) {
   const fingerprint = input => createHash('sha256').update(JSON.stringify([
     input.prompt, input.size, input.referenceIds, input.model || defaultModel,
+    ...(input.referenceFileIds?.length ? [input.referenceFileIds] : []),
   ])).digest('hex')
   /** Queued receipts have no paid submission; only the background owner can advance them to pending. */
   function start(token, input, task) {
@@ -81,8 +82,7 @@ export function createSeedreamTasks({ authorize, referenceData, readTask, create
         if (caller !== task.initiatedByUserId || selected.receipt.initiatedByUserId !== task.initiatedByUserId)
           throw Object.assign(new Error('排队图片的提交账号已变化，请使用原账号恢复该任务。'), { code: 'image/queue-owner-mismatch' })
         await background.authorize(input)
-        const references = []
-        for (const relationId of input.referenceIds) references.push(await referenceData(token, input, relationId))
+        const references = await resolveReferences(token, input)
         Object.assign(task, selected.receipt)
         task.status = 'pending'
         task.taskId = `seedream-${input.requestId}`
@@ -122,15 +122,17 @@ export function createSeedreamTasks({ authorize, referenceData, readTask, create
         throw new Error('该请求编号已用于其他参数，请新建生成请求。')
       return previous.status === 'queued' ? start(token, input, previous) : previous
     }
-    for (const relationId of input.referenceIds) await referenceData(token, input, relationId)
+    await resolveReferences(token, input)
     const model = input.model || defaultModel
     const task = {
       requestId: input.requestId, taskId: `seedream-${input.requestId}`, tenantId: input.tenantId,
       initiatedByUserId,
-      projectId: input.projectId, planId: input.planId, spaceId: input.spaceId,
+      projectId: input.projectId, planId: input.planId, spaceId: input.spaceId, imageScope: input.imageScope,
       fingerprint: fingerprint(input), status: 'queued', provider: 'ark', model,
       source: { requestId: input.requestId, model, prompt: input.prompt, size: input.size,
-        referenceIds: [...input.referenceIds], createdAt: new Date().toISOString(), confirmedAt: '' },
+        referenceIds: [...input.referenceIds],
+        ...(input.referenceFileIds?.length ? { referenceFileIds: [...input.referenceFileIds] } : {}),
+        createdAt: new Date().toISOString(), confirmedAt: '' },
     }
     if (!await createTask(input, task)) {
       const saved = await readTask(input)
