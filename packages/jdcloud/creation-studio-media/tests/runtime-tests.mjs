@@ -1879,14 +1879,15 @@ it('rechecks queued write permission before paid dispatch and releases the unuse
             const task = (await runtime.run('images/list', f.input)).find(task => task.requestId === 'revoked-queued-image');
             expect(task).toMatchObject({ status: 'failed', error: expect.stringContaining('权限') });
         });
-        expect(f.provider).toHaveBeenCalledTimes(1);
-        const receipts = await Promise.all((await readdir(join(f.config.stateDirectory, 'provider-calls')))
-            .map(name => readFile(join(f.config.stateDirectory, 'provider-calls', name), 'utf8')));
-        expect(receipts.map(text => JSON.parse(text).status).sort()).toEqual(['failed', 'succeeded']);
     } finally {
         release.resolve();
         await runtime.close();
     }
+    expect(f.provider).toHaveBeenCalledTimes(1);
+    const directory = join(f.config.stateDirectory, 'provider-calls');
+    const receipts = await Promise.all((await readdir(directory))
+        .map(name => readFile(join(directory, name), 'utf8')));
+    expect(receipts.map(text => JSON.parse(text).status).sort()).toEqual(['failed', 'succeeded']);
 });
 
 it('uploads a completed Seedream image while another generation remains pending and rejects foreign task IDs', async () => {

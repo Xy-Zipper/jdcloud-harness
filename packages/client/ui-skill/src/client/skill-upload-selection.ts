@@ -51,7 +51,11 @@ function addZip(selection: UploadSelection, archive: File): void {
   }
 }
 
-/** @param files - Files returned by the multi-file picker. @returns Classified ZIP packages. */
+/**
+ * Classify selected archives by file name and size before upload.
+ * @param files - Files returned by the multi-file picker.
+ * @returns ZIP packages and validation issues for rejected files.
+ */
 export function selectZipFiles(files: readonly File[]): UploadSelection {
   const selection: UploadSelection = { packages: [], issues: [] }
   for (const archive of files) addZip(selection, archive)
