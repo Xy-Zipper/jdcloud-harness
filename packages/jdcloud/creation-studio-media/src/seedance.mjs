@@ -5,7 +5,7 @@ import { resolve, join } from 'node:path'
 import { readRemakeDialogue, readRemakeShots } from '@deepseek-ai/dsh-creation-studio-video-remake'
 import { batchVoiceSelection, buildSeedanceRequest, decodeGenerationPrompt, defaultGenerationConfig, MAX_REFERENCE_AUDIO_BYTES, MAX_REFERENCE_AUDIO_SECONDS, MAX_REFERENCE_VIDEO_BYTES, MIN_REFERENCE_AUDIO_SECONDS, REFERENCE_AUDIO_FORMATS, REFERENCE_VIDEO_FORMATS, SEEDANCE_MODEL, SEEDANCE_MODELS, SEEDANCE_RATIOS, narrationAudioIndex, referenceAudioDurationIssue, seedanceIssues, seedanceModel, seedancePayload } from './seedance-request.mjs'
 import { confirmedStoryboardUpstream, frontendHash } from './upstream.mjs'
-import { appendUploadedImages, projectRequest, requestIdPattern, uploadedImageIds } from './project-media.mjs'
+import { ApiError as ProjectMediaError, appendUploadedImages, projectRequest, projectVideoContent, requestIdPattern, uploadedImageIds } from './project-media.mjs'
 import { generatedImagePending } from './image-generation.mjs'
 import { normalizeMaterialAuthorization } from './material-authorization.mjs'
 import { decodeMalanshanVideoResponse, queryMalanshanVideo, submitMalanshanVideo } from './malanshan-video.mjs'
@@ -76,22 +76,41 @@ export function parseProjectVideo(value, action, platform, tenant) {
 		if (Object.keys(params).length) throw new ApiError("请仅传入项目、空间和查询所需的请求编号。");
 		return input;
 	}
-	const { prompt, duration, referenceIds = [], referenceUrls = [], selectedProvider, expectedProvider, ...settings } = params;
-	const { model, ratio, resolution, generateAudio, watermark } = { ...defaultGenerationConfig(), ...settings };
+	const { prompt: rawPrompt, content, duration, referenceIds = [], referenceUrls = [], selectedProvider, expectedProvider, ...settings } = params;
+	const { model, ratio, resolution, watermark } = { ...defaultGenerationConfig(), ...settings };
 	const selected = SEEDANCE_MODELS.find(item => item.value === model);
 	if (!selected) throw new ApiError("请选择已支持的视频模型。");
+	let files;
+	try {
+		files = projectVideoContent(content, platform, tenant, selected);
+	} catch (error) {
+		if (error instanceof ProjectMediaError) throw new ApiError(error.message);
+		throw error;
+	}
+	const { generateAudio = files.audio_url.length > 0 } = settings;
 	if (Object.keys(settings).some(key => !['model', 'ratio', 'resolution', 'generateAudio', 'watermark'].includes(key))
 		|| typeof generateAudio !== 'boolean' || typeof watermark !== 'boolean'
 		|| [selectedProvider, expectedProvider].some(value => value !== undefined && !['ark', 'malanshan'].includes(value)))
 		throw new ApiError("通用视频参数无效，请核对模型参数并移除方案、节点和批次等字段。");
+	const prompt = rawPrompt === undefined ? files.text : rawPrompt;
+	if (files.text !== undefined && (typeof prompt !== 'string' || files.text !== prompt.trim()))
+		throw new ApiError("prompt 与 content 中的文本不一致。");
 	if (typeof prompt !== 'string' || !prompt.trim() || prompt.length > 32000)
 		throw new ApiError("请传入非空且不超过 32000 个字符的视频提示词。");
 	if (!Array.isArray(referenceIds) || !referenceIds.every(id) || new Set(referenceIds).size !== referenceIds.length)
 		throw new ApiError("请传入有效且不重复的项目参考图 ID 数组。");
 	const referenceFileIds = uploadedImageIds(referenceUrls, referenceIds.length, selected.maxImages, platform, tenant);
+	referenceFileIds.push(...files.image_url);
+	const uploads = [...referenceFileIds, ...files.video_url, ...files.audio_url];
+	if (new Set(uploads).size !== uploads.length) throw new ApiError("请勿重复传入同一份上传素材。");
+	// Omit empty groups to preserve the fingerprint of existing project tasks.
 	const options = { model, ratio, resolution, generateAudio, watermark, prompt: prompt.trim(), duration,
-		referenceIds, referenceFileIds, selectedProvider, expectedProvider };
-	const issues = seedanceIssues({ ...options, references: [] }, prompt, duration, referenceIds.length + referenceFileIds.length);
+		referenceIds, referenceFileIds, selectedProvider, expectedProvider,
+		...(files.video_url.length && { videoFileIds: files.video_url }),
+		...(files.audio_url.length && { audioFileIds: files.audio_url }) };
+	const issues = seedanceIssues({ ...options, references: [] }, prompt, duration, {
+		images: referenceIds.length + referenceFileIds.length, videos: files.video_url.length, audio: files.audio_url.length,
+	});
 	if (issues.length) throw new ApiError(issues[0]);
 	return { ...input, ...options, fingerprint: createHash('sha256').update(JSON.stringify(options)).digest('hex') };
 }
@@ -376,13 +395,26 @@ export function createSeedanceService(env, transport = fetch) {
 			|| !["project", "brand"].includes(source.library) || !["uploaded", "referenced", "generated"].includes(source.sourceKind)
 			|| !REFERENCE_VIDEO_FORMATS.includes(source.mime) || !["自有", "可商用"].includes(normalizeMaterialAuthorization(source.authorization)))
 			throw new ApiError(`${label}的版本、格式或使用范围无效，请选择已授权的 MP4 或 MOV。`, 400, "video/reference-video-invalid");
+		return readVideoFile(source, label, model, env.PUBLIC_MEDIA_FETCH || transport);
+	}
+	/** Check the caller's access, then inspect the exact unauthenticated resource the provider will see. */
+	async function fetchProjectMedia(url, init) {
+		const response = await transport(url, init);
+		await response.body?.cancel();
+		// The platform can return a JSON permission error with HTTP 200.
+		if (!response.ok || !response.body || /^text\/|[/+]json\b/iu.test(response.headers.get("content-type") ?? ""))
+			throw new Error("当前账号无法读取上传的参考素材。");
+		return (env.PUBLIC_MEDIA_FETCH || transport)(url, init);
+	}
+	/** Validate duration, codec and dimensions from the actual delivery stream. */
+	async function readVideoFile(source, label, model, fetchFile) {
 		if (Number(source.sizeBytes) > MAX_REFERENCE_VIDEO_BYTES)
 			throw new ApiError(`${label}超过 200 MB，请更换文件。`, 400, "video/reference-video-size");
 		const url = `${platform}/api/file/dowloadFile/${tenant}/${source.fileId}`;
 		const unreadable = () => new ApiError(`${label}无法读取，请核对视频格式和素材下载地址。`, 400, "video/reference-video-unreadable");
 		let format;
 		try {
-			const response = await (env.PUBLIC_MEDIA_FETCH || transport)(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+			const response = await fetchFile(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
 			const length = Number(response.headers.get("content-length"));
 			if (!response.ok || !response.body || response.headers.get("content-type")?.includes("text/html") || length > MAX_REFERENCE_VIDEO_BYTES) {
 				await response.body?.cancel();
@@ -466,6 +498,10 @@ export function createSeedanceService(env, transport = fetch) {
 			|| !["project", "brand"].includes(source.library) || !["uploaded", "referenced", "generated"].includes(source.sourceKind)
 			|| !REFERENCE_AUDIO_FORMATS.includes(source.mime) || !["自有", "可商用"].includes(normalizeMaterialAuthorization(source.authorization)))
 			throw new ApiError(`${label}的版本、格式或使用范围无效，请选择已授权的 MP3 或 WAV。`, 400, "video/reference-audio-invalid");
+		return readAudioFile(source, label, maxSeconds, env.PUBLIC_MEDIA_FETCH || transport, voiceSample);
+	}
+	/** Check actual bytes and duration before forwarding the canonical file URL. */
+	async function readAudioFile(source, label, maxSeconds, fetchFile, voiceSample = false) {
 		const tooLarge = () => new ApiError(`${label}超过 15 MB，请更换文件。`, 400, "video/reference-audio-size");
 		if (Number(source.sizeBytes) > MAX_REFERENCE_AUDIO_BYTES) throw tooLarge();
 		const url = `${platform}/api/file/dowloadFile/${tenant}/${source.fileId}`;
@@ -473,7 +509,7 @@ export function createSeedanceService(env, transport = fetch) {
 		let bytes;
 		let responseMime;
 		try {
-			const response = await (env.PUBLIC_MEDIA_FETCH || transport)(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
+			const response = await fetchFile(url, { redirect: "error", signal: AbortSignal.timeout(30_000) });
 			responseMime = (response.headers.get("content-type") ?? "").split(";", 1)[0].trim().toLowerCase();
 			if (Number(response.headers.get("content-length")) > MAX_REFERENCE_AUDIO_BYTES) {
 				await response.body?.cancel();
@@ -497,7 +533,7 @@ export function createSeedanceService(env, transport = fetch) {
 		}
 		let sample;
 		try {
-			sample = await parseReferenceAudio(bytes, source.mime);
+			sample = await parseReferenceAudio(bytes, source.mime ?? responseMime);
 		} catch (cause) {
 			throw Object.assign(new ApiError(`${label}的音频内容无法按 MP3 或 WAV 读取，请重新导出后选用。`,
 				400, "video/reference-audio-unreadable"), { cause });
@@ -506,7 +542,7 @@ export function createSeedanceService(env, transport = fetch) {
 		if (!Number.isFinite(duration) || duration < MIN_REFERENCE_AUDIO_SECONDS || duration > maxSeconds)
 			throw new ApiError(`${label}须为 ${MIN_REFERENCE_AUDIO_SECONDS}–${maxSeconds} 秒，请调整后重新添加。`, 400, "video/reference-audio-duration");
 		// Use typed bytes when the platform or the material advertises a different encoding.
-		const urlMatches = mime === canonicalAudioMime(source.mime)
+		const urlMatches = (!source.mime || mime === canonicalAudioMime(source.mime))
 			&& (!responseMime.startsWith("audio/") || mime === canonicalAudioMime(responseMime));
 		if (voiceSample) return { ...sample, ...(urlMatches && { url }) };
 		return { duration, url: urlMatches ? url : audioDataUrl(sample) };
@@ -823,14 +859,37 @@ export function createSeedanceService(env, transport = fetch) {
 	}
 	async function prepareProjectRequest(token, input) {
 		await env.CHECK_POINTS(input.spaceId);
+		const model = seedanceModel(input.model);
+		const { videoFileIds = [], audioFileIds = [] } = input;
 		const provider = await selectVideoProvider(input.model, input);
 		const imageReferenceLabels = [...input.referenceIds, ...input.referenceFileIds].map((_, index) => '图片' + (index + 1));
+		if (provider === 'malanshan' && audioFileIds.length && !videoFileIds.length && !imageReferenceLabels.length)
+			throw new ApiError("马栏山参考音频须搭配图片或视频。");
 		const { pictures, requiredAccountId } = await resolvePictures(token, input, provider, input.referenceIds, imageReferenceLabels);
 		await appendUploadedImages(pictures, input.referenceFileIds, transport, platform, tenant);
 		for (let index = input.referenceIds.length; index < pictures.length; index++)
 			await checkPreview(pictures[index].url, imageReferenceLabels[index], null, provider);
-		const request = seedancePayload(input, input.prompt, input.duration, pictures.map(picture => picture.url));
-		return { provider, request, duration: input.duration, requiredAccountId, imageReferenceLabels };
+		const videos = await prepareUploads(videoFileIds, "视频", (file, label) => readVideoFile(file, label, model, fetchProjectMedia));
+		const audio = await prepareUploads(audioFileIds, "音频", (file, label) => readAudioFile(file, label, model.maxSeconds, fetchProjectMedia));
+		const request = seedancePayload(input, input.prompt, input.duration, pictures.map(picture => picture.url), audio.urls, videos.urls);
+		if (Buffer.byteLength(JSON.stringify(request)) > 64 * 1024 * 1024) throw new ApiError("请求体超过64MB，请减少参考素材。", 400, "video/request-too-large");
+		return { provider, request, duration: input.duration, requiredAccountId, imageReferenceLabels,
+			...(videos.labels.length && { videoReferenceLabels: videos.labels }), ...(audio.labels.length && { audioReferenceLabels: audio.labels }) };
+
+		// Each kind has its own numbering and duration budget, measured from the actual uploads.
+		async function prepareUploads(ids, kind, read) {
+			const labels = ids.map((_, index) => `参考${kind}${index + 1}`);
+			const urls = [];
+			let seconds = 0;
+			for (const [index, fileId] of ids.entries()) {
+				const media = await read({ fileId }, labels[index]);
+				seconds += media.duration;
+				if (seconds > model.maxSeconds)
+					throw new ApiError(`参考${kind}总时长超过 ${model.maxSeconds} 秒，请缩短或移除素材。`);
+				urls.push(media.url);
+			}
+			return { urls, labels };
+		}
 	}
 	async function submit(token, input) {
 		if (!apiKey && !env.PROVIDER_ACCOUNTS) throw new ApiError("视频服务尚未配置账号池或 ARK_API_KEY。", 503);

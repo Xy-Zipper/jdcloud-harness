@@ -19,7 +19,7 @@ function uploadedFileId(raw, platform, tenantId) {
   const url = typeof raw === 'string' && /^(?:https:\/\/|\/api\/file\/)/iu.test(raw) && URL.parse(raw, platform)
   const match = url && /^\/api\/file\/(?:previewImage|dowloadFile)\/([a-f0-9]{24})\/([a-f0-9]{24})$/iu.exec(url.pathname)
   if (!match || url.origin !== new URL(platform).origin || url.username || url.password || match[1] !== tenantId)
-    throw new ApiError('参考图地址必须是当前低代码平台和租户的上传或预览地址。')
+    throw new ApiError('参考素材地址必须是当前低代码平台和租户的上传或预览地址。')
   return match[2].toLowerCase()
 }
 
@@ -54,6 +54,34 @@ export function uploadedImageIds(referenceUrls, count, limit, platform, tenantId
   if (new Set(referenceFileIds).size !== referenceFileIds.length)
     throw new ApiError('请勿重复传入同一张上传图片。')
   return referenceFileIds
+}
+
+/** Normalize typed project uploads before hashing or forwarding any user-supplied addresses.
+ * @param content - Text and numbered image, video and audio inputs from video/general.
+ * @param platform - Configured JDCloud origin.
+ * @param tenantId - Current tenant.
+ * @param model - Selected model with its reference limits.
+ * @returns Optional text and tenant file IDs in the order of each media type.
+ */
+export function projectVideoContent(content, platform, tenantId, model) {
+  const files = { image_url: [], video_url: [], audio_url: [] }
+  if (content === undefined) return files
+  if (!Array.isArray(content) || !content.length || content.length > model.maxReferenceAssets + 1)
+    throw new ApiError(`content 须为非空数组，最多包括一条文本和 ${model.maxReferenceAssets} 个参考素材。`)
+  const roles = { image_url: 'reference_image', video_url: 'reference_video', audio_url: 'reference_audio' }
+  for (const item of content) {
+    const type = item?.type
+    if (type === 'text') {
+      if (files.text !== undefined || typeof item.text !== 'string' || !item.text.trim())
+        throw new ApiError('content 只允许一条非空文本。')
+      files.text = item.text.trim()
+      continue
+    }
+    if (typeof type !== 'string' || !Object.hasOwn(roles, type) || item.role !== roles[type])
+      throw new ApiError('请指定匹配的参考图片、视频或音频类型与用途。')
+    files[type].push(uploadedFileId(item[type]?.url, platform, tenantId))
+  }
+  return files
 }
 
 /**

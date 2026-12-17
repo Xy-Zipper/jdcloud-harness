@@ -99,7 +99,7 @@ export function isGenerationConfig(value) {
         && (v.audioReferences === undefined || Array.isArray(v.audioReferences) && v.audioReferences.every(isVideoAudioReference));
 }
 /** 按各自顺序校验实际提交的图片、视频和音色。 */
-export function seedanceIssues(config, prompt, duration, projectImageCount) {
+export function seedanceIssues(config, prompt, duration, projectCounts) {
     const issues = [];
     const model = SEEDANCE_MODELS.find(model => model.value === (config.model ?? SEEDANCE_MODEL));
     if (!model)
@@ -113,12 +113,15 @@ export function seedanceIssues(config, prompt, duration, projectImageCount) {
     const videos = config.videoReferences ?? [];
     const clips = config.audioClips ?? [];
     const voices = config.audioReferences ?? [];
-    const audioCount = voices.length + clips.length;
-    const imageCount = projectImageCount ?? config.references.length;
-    const total = imageCount + videos.length + audioCount;
+    // Project uploads have no batch metadata. Their duration is measured on the delivery stream.
+    const videoCount = projectCounts?.videos ?? videos.length;
+    const audioCount = projectCounts?.audio ?? (voices.length + clips.length);
+    const imageCount = projectCounts?.images ?? config.references.length;
+    const total = imageCount + videoCount + audioCount;
     if (total > model.maxReferenceAssets)
         issues.push(`本批参考素材合计 ${total} 个，超过 ${model.label} 的 ${model.maxReferenceAssets} 个上限。请移除多余素材或拆分批次。`);
-    if (projectImageCount === undefined && !imageCount && !videos.length && (!audioCount || model.value !== SEEDANCE_MODEL)) {
+    const requiresVisual = audioCount ? model.value !== SEEDANCE_MODEL : !projectCounts;
+    if (requiresVisual && !imageCount && !videoCount) {
         issues.push(audioCount
             ? 'Seedance 2.0 系列使用参考音频时，请同时添加图片或视频。'
             : '请为本批添加至少一张参考图或一段参考视频。');
@@ -135,7 +138,7 @@ export function seedanceIssues(config, prompt, duration, projectImageCount) {
         if (!ref.purpose.trim())
             issues.push(`请填写图片${i + 1}的用途或对应镜头。`);
     });
-    if (videos.length > model.maxVideos)
+    if (videoCount > model.maxVideos)
         issues.push(`当前模型每批最多支持 ${model.maxVideos} 段参考视频。`);
     if (videos.some(ref => !Number.isFinite(ref.durationSeconds) || ref.durationSeconds < 2 || ref.durationSeconds > model.maxSeconds)
         || videos.reduce((sum, ref) => sum + ref.durationSeconds, 0) > model.maxSeconds)
@@ -167,7 +170,7 @@ export function seedanceIssues(config, prompt, duration, projectImageCount) {
             issues.push(`提示词中的图片${match[1]}没有对应参考图。`);
     }
     for (const match of authoredText.matchAll(/@(?:视频|video)\s*(\d+)/giu)) {
-        if (Number(match[1]) < 1 || Number(match[1]) > videos.length)
+        if (Number(match[1]) < 1 || Number(match[1]) > videoCount)
             issues.push(`提示词中的视频${match[1]}没有对应参考视频。`);
     }
     if (/@(?:视频|video)\[已移除\]/iu.test(authoredText))
@@ -187,7 +190,7 @@ export function seedanceIssues(config, prompt, duration, projectImageCount) {
     const audioIssue = referenceAudioDurationIssue(clips.reduce((sum, ref) => sum + ref.durationSeconds, 0), model);
     if (audioIssue) issues.push(audioIssue);
     if (audioCount && !config.generateAudio)
-        issues.push(clips.length ? '已添加参考音频，请开启生成音频。' : '已选择旁白音色，请开启生成音频。');
+        issues.push(audioCount > voices.length ? '已添加参考音频，请开启生成音频。' : '已选择旁白音色，请开启生成音频。');
     for (const match of authoredText.matchAll(/@(?:音频|audio)\s*(\d+)/giu)) {
         if (Number(match[1]) < 1 || Number(match[1]) > audioCount)
             issues.push(`提示词中的音频${match[1]}没有对应参考音频。`);
