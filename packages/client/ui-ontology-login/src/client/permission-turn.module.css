@@ -20,6 +20,34 @@
   gap: 4px;
 }
 
+.masks summary {
+  cursor: pointer;
+  color: var(--dsw-alias-label-primary);
+}
+
+.masks ol {
+  margin: 4px 0;
+  padding-inline-start: 24px;
+  max-height: 200px;
+  overflow: auto;
+}
+
+.masks li:only-child {
+  list-style: none;
+  margin-inline-start: -24px;
+}
+
+.masks span {
+  display: inline-block;
+  margin-inline-end: 16px;
+  max-width: 100%;
+}
+
+.masks code {
+  color: var(--dsw-alias-label-primary);
+  white-space: pre-wrap;
+}
+
 .links {
   display: flex;
   flex-wrap: wrap;

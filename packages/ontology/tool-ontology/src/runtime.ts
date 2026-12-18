@@ -86,6 +86,8 @@ export interface OntologyActionResult {
 
 /** Action Invocation fields needed to gate one execution request. */
 export interface OntologyActionInvocation extends OntologyPreparedAction {
+  readonly requiresAdminReview: boolean
+  readonly requestId?: string
   readonly projectId: OntologyProjectId
   readonly actionTypeId: OntologyActionTypeId
   readonly actionKind: string
@@ -261,6 +263,8 @@ export function readInvocation(value: unknown): OntologyActionInvocation {
   }
   return {
     ...readPreparedAction(record),
+    requiresAdminReview: record['requiresAdminReview'] === true,
+    ...(record['requestId'] === undefined ? {} : { requestId: requireString(record['requestId'], 'Ontology action ticket id') }),
     projectId: projectId(record['projectId'], 'Ontology Invocation Project id'),
     actionTypeId: actionTypeId(record['actionTypeId'], 'Ontology Invocation Action id'),
     actionKind: requireString(record['actionKind'], 'Ontology Invocation Action kind'),
@@ -396,30 +400,51 @@ function readObjectRecord(value: unknown): OntologyObjectRecord {
   }
 }
 
+/** One caller-supplied input on a published workflow available to the Agent. */
+export interface OntologyWorkflowInput {
+  readonly key: string
+  readonly label: string
+  readonly type: 'string' | 'number' | 'boolean' | 'date' | 'datetime'
+  readonly required: boolean
+  readonly default?: JsonValue
+}
+
+/** Published workflow summary visible to the signed-in Agent. */
+export interface OntologyWorkflowSummary {
+  readonly id: string
+  readonly name: string
+  readonly description?: string
+  readonly version: number
+  readonly inputs: readonly OntologyWorkflowInput[]
+}
+
 /**
  * Project only the inputs a signed-in caller can supply.
  * @param value - Workflow discovery response.
- * @returns Validated names, versions, and input declarations.
+ * @returns Validated names, descriptions, versions, and input declarations.
  */
-export function readWorkflows(value: unknown): JsonValue {
+export function readWorkflows(value: unknown): { readonly items: readonly OntologyWorkflowSummary[] } {
   const items = requireArray(requireRecord(value, 'workflows').items, 'items').map((entry) => {
     const item = requireRecord(entry, 'workflow')
     const inputs = requireArray(item.inputs, 'inputs').map((raw) => {
       const input = requireRecord(raw, 'input')
       const type = requireString(input.type, 'type')
-      if (!['string', 'number', 'boolean'].includes(type)) throw new Error('Invalid workflow input type')
-      return {
+      if (!['string', 'number', 'boolean', 'date', 'datetime'].includes(type)) throw new Error('Invalid workflow input type')
+      const workflowInput: OntologyWorkflowInput = {
         key: requireId(input.key, 'key'), label: requireString(input.label, 'label'), type,
         required: requireBoolean(input.required, 'required'),
         ...(input.default === undefined ? {} : { default: requireJson(input.default, 'default') }),
       }
+      return workflowInput
     })
-    return {
+    const workflow: OntologyWorkflowSummary = {
       id: requireId(item.id, 'workflow id'), name: requireString(item.name, 'workflow name'),
+      ...(item.description === undefined ? {} : { description: requireString(item.description, 'description') }),
       version: requireNonNegativeInteger(item.version, 'version', 1), inputs,
     }
+    return workflow
   })
-  return requireJson({ items }, 'workflows')
+  return { items }
 }
 
 /**

@@ -39,9 +39,9 @@ kind: "package-reference"
 2. 在使用 Property、Link 或 Action id 前调用 `ontology_list_objects` 与 `ontology_describe_object`。
 3. 调用 `ontology_describe_action` 读取准确的必填、选填参数与确认要求。面向用户时展示参数的业务 `label`、技术字段 `inputName` 与必填状态；调用 `ontology_prepare_action` 时使用 `inputName` 作为参数键。
 4. 使用已描述的 Action 参数调用 `ontology_prepare_action`；保留其不可变 `invocationId` 与预览。
-5. 只使用该 invocation id 调用 `ontology_execute_action`。工具会重新读取 Invocation，在需要确认时展示 Runtime 摘要，并仅在获得一次性批准后发送写请求。只有 Runtime 返回 `status: succeeded` 后才能认为写入成功。
+5. 将返回的调用编号交给 `ontology_execute_action`。勾选「需管理员审核」的动作会返回 `pending` 和工单编号。管理员在当前项目的工单中心单独审核，通过后系统以申请人身份执行一次。只有 `succeeded` 表示动作成功。
 
-查询与遍历分页默认返回 20 条记录，并拒绝超过 100 的 `page_size`。等值过滤使用 Object 详情中的 Property id，而不是源列名。Host 生成预备幂等键；执行不接受替换参数。用户拒绝时不会发出执行请求；顺序重试会重新读取 Invocation，而不是复用早先的预览。
+查询与遍历分页默认返回 20 条记录，并拒绝超过 100 的 `page_size`。等值过滤使用 Object 详情中的 Property id，而不是源列名。Host 生成预备幂等键；执行不接受替换参数。拒绝后不执行业务写入，顺序重试会重新读取预览。
 
 对象字段和行的可见范围由 Runtime 根据调用账号计算。对象主键被隐藏时，摘要和详情的 `primaryKey` 为 `null`，应使用列表查询。已脱敏字段可用于回答，按字段原值查找时需具备原值权限。
 
@@ -49,13 +49,13 @@ kind: "package-reference"
 
 已发布 Skill 通过 `createOntologyReadTools()` 复用对象发现、查询和关系遍历定义，并提供限定在所属项目的读取函数。
 
-Ontology 提供 `ontology-file-path` 时，知识检索会把它传给模型。该字段表示原件在项目内的位置，例如 `/政策法规/办理指南.pdf`。引用 ID 仍用于打开原件。
+登录后的项目助手用问题和 `describe: true` 调用 `ontology_search_knowledge` 获取可用字段。第二次调用可用返回的字段键提交最多 8 个 `eq` 或 `contains` 条件，先筛选原件再排序。根据每条切片的 `attributes`、`fileName` 和项目内路径 `ontology-file-path` 核对适用范围。补查时保留用户的明确限定。引用 ID 仍用于打开原件。
 
 发现已发布类型时可以读取已启用的推导规则。记录的 `inferredTypes` 提供推导出的类型 ID、名称和命中的规则。每次查询读取一个对象类型。要检查推导归属，可以先发现并查询相关来源类型。
 
 对象发现通过 `agentRules` 返回已授权的查询规则。`execution=runtime` 时，模型匹配触发条件并向 `ontology_run_rule` 提交规则 ID 和命名输入，由服务端执行发布的步骤并返回结果。Agent 编排规则提供步骤供模型调用当前项目的只读查询工具。
 
-在当前项目通过 `ontology_list_workflows` 发现工作流，再用 `ontology_request_workflow` 提交已发布版本、命名输入和业务原因。登录用户会收到一张单次运行工单，由管理员在工作台审批。用工单 ID 调用 `ontology_get_workflow_request` 查询进度。已通过的工单仍可能在排队、等待动作确认或执行失败。只有 `run.status` 为 `succeeded` 时才能报告运行成功。已发布的只读 Skill 不提供工作流工具。
+对象发现还会以 `agentWorkflows` 返回允许 Agent 申请的已发布工作流，包含名称、用途说明、版本和输入，并附带按语义匹配的指引。工作流匹配用户请求时，先询问缺少的必填输入，再通过 `ontology_request_workflow` 提交发现的版本、命名输入和业务原因，不要用读工具手工重做。仍可调用 `ontology_list_workflows` 显式发现工作流。登录用户会收到一张单次运行工单，由管理员在工作台审批。用工单 ID 调用 `ontology_get_workflow_request` 查询进度。已通过的工单仍可能在排队、等待动作确认或执行失败。只有 `run.status` 为 `succeeded` 时才能报告运行成功。已发布的只读 Skill 不提供工作流工具。
 
 ### 草稿建模
 
@@ -67,7 +67,7 @@ Ontology 提供 `ontology-file-path` 时，知识检索会把它传给模型。�
 
 ### 失败与恢复
 
-本包会在向模型返回前校验每个 Runtime JSON 响应。非法参数在发出请求前失败；鉴权、授权、传输、过时 Invocation 与响应校验失败会成为工具错误，且不会产生部分业务结果。Runtime 会在执行时重新校验授权，因此确认等待期间发生的权限变化会显示为执行错误。Project 发布或权限变化后应重新发现 id，而不是复用早先结果。
+本包会在向模型返回前校验每个 Runtime JSON 响应。非法参数在发出请求前失败；鉴权、授权、传输、过时 Invocation 与响应校验失败会成为工具错误，且不会产生部分业务结果。Runtime 会在执行时重新校验授权，因此审核前的权限变化会使工单失效。Project 发布或权限变化后应重新发现 id，而不是复用早先结果。
 
 -----
 
@@ -77,7 +77,7 @@ Ontology 提供 `ontology-file-path` 时，知识检索会把它传给模型。�
 <details>
 <summary>实现内部细节——点击展开</summary>
 
-每个注册项构造一个固定 `/api/runtime/` 请求，并把 Bearer Token 委托给仅 Host 可见的鉴权 controller。Controller 在每次调用前重新校验浏览器登录；本包刻意不保留 Project manifest 或授权缓存。执行 gate 会在批准前立即读取服务端拥有的 Invocation，拒绝 `prepared` 以外的所有状态，并使用共享 approval 服务，让现有 Web 面板提供确认、拒绝与防重复点击。Runtime 负责最终原子占用、授权复检、写入与审计记录。
+鉴权服务每次调用前复核浏览器登录。工具读取不可变预览，拒绝过期、状态异常或不支持管理员审核的调用。Runtime 负责工单去重、权限复核、动作执行与审计。
 
 | 源码 | 职责 |
 |---|---|
@@ -113,7 +113,7 @@ Ontology 提供 `ontology-file-path` 时，知识检索会把它传给模型。�
 ##### Ontology 指引
 
 ```markdown
-Use Ontology tools only with ids returned by discovery. List Projects before selecting one, list and describe Objects before querying their Property ids or Link ids, and never guess ids. Describe a selected Action before preparation to discover its required and optional parameters and confirmation requirement. Present each Action parameter to users by its business label, technical inputName, and required status. Prepare every Action before execution. Execute only the invocation_id returned by preparation; do not claim a write succeeded until ontology_execute_action returns status succeeded.
+Use Ontology tools only with ids returned by discovery. List Projects before selecting one, list and describe Objects before querying their Property ids or Link ids, and never guess ids. For project-scoped requests, start with ontology_list_objects; it includes published Objects, enabled rules, and any workflows open to Agent requests. When a listed workflow matches the user goal, prefer ontology_request_workflow over reproducing it with read tools; the workflow tool is for multi-agent orchestration, not project workflows. Describe a selected Action before preparation to discover its required and optional parameters and confirmation requirement. Present each Action parameter to users by its business label, technical inputName, and required status. Quote masked values exactly from the current result as inline code, preserving visible characters and asterisks. Never reconstruct an original, reuse a previous grant, substitute a placeholder, or invent missing fields. Prepare each requested Action, then call ontology_execute_action with that invocation_id. For requiresConfirmation=true, submit once for administrator review without a separate consent question. Report pending with the requestId and direct the applicant to the project inbox. Report success only for status succeeded.
 ```
 
 #### Token 影响
@@ -142,7 +142,7 @@ Use Ontology tools only with ids returned by discovery. List Projects before sel
 
 #### 模型看到的内容
 
-每个成功调用返回有界 JSON。发现返回已发布 id 与标签；Action 详情将业务 `label`、技术字段 `inputName` 与 `required` 状态放在前面；读取返回以 Property id 为键的已校验记录；预备返回 invocation id、过期时间、确认要求、摘要与受影响 Object。在确认执行前，用户会看到 Runtime 摘要、Action 与 Project id 以及有界的受影响 Object 列表；拒绝会返回工具错误且不执行。执行只返回成功的 invocation 及其 Runtime 结果。工具失败会返回错误，而不是未经校验的 Runtime 字段。草稿结果包含 Project 元数据、当前版本、定义数组与安全的执行器元数据；新增操作还返回各资源类别的计数。数据源连接引用与执行器实现字段会被省略。
+读取结果保留本轮授权的脱敏值。动作预览返回参数要求、摘要、有效期和调用编号。执行工具返回待审核工单或已成功执行的结果。草稿返回项目元数据、版本、定义和安全的执行器元数据，省略连接凭证。
 
 #### Token 影响
 
@@ -161,7 +161,7 @@ Use Ontology tools only with ids returned by discovery. List Projects before sel
 - **显式选择 Project**——每个 Project 范围调用都需要 `project_id`；本包不维护可变的当前 Project。
 - **草稿新增与绑定修正**——建模需要管理员权限，不能删除、发布或执行定义。字段发现使用网关的结构元数据；MongoDB 抽样结构可能遗漏样本中未出现的字段，空集合也可能无法推断字段。
 - **Runtime 拥有写入**——受支持 Action 操作取决于已发布 Ontology Runtime 及其数据源 provider；Harness 不能绕过只读数据源或 provider 不支持的操作。
-- **Approval 策略**——共享 approval 策略为 `never` 的会话会拒绝需要确认的 Action，而不会绕过 Runtime 要求。
+- **管理员审核**——`requiresConfirmation` 表示该动作需要项目管理员审核。此流程独立于会话的文件与命令审批策略。
 
 <a id="dev-note"></a>
 ### 开发备注

@@ -1535,6 +1535,7 @@ describe('web e2e: Ontology login', () => {
     await frame.locator('[data-chat-flow]').getByText(answer, { exact: true }).waitFor()
     await frame.locator('[data-turn-tail]').waitFor()
     const notice = frame.locator('[data-ontology-permission-notice]')
+    expect(await notice.locator('code').allTextContents()).toEqual(['***1234'])
     const fieldLink = notice.getByRole('link', { name: '申请查看字段原值' })
     expect(await fieldLink.getAttribute('href')).toBe(ontology.baseUrl + '/permission-requests?projectId=project-sales&objectId=object-order&kind=field&propertyId=phone')
     expect(ontology.requests).toContain(`POST ${path}`)

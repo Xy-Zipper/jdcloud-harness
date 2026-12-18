@@ -521,7 +521,7 @@ export function installSkillEmbed(ctx: Context) {
           }, v.origin, credential, request, signal)
           await ensureTurnAccess(owner, role, signal)
           return result
-        })
+        }, { workflows: false })
         const readableTools = new Set(objectTools.map(tool => tool.name))
         agentCtx.tools.restrict({ allow: [] })
         agentCtx.tools.guard(exec => exec.name === 'read_skill_attachment' || exec.name === SKILL_EXCEL_TOOL || exec.name === SKILL_FILE_TOOL

@@ -98,7 +98,7 @@ function renderSettled(
  * final, so the tail continues from a copy of it each frame).
  */
 class StreamingRenderer {
-  private readonly parser = new IncrementalMarkdownParser(parseGfm)
+  private readonly parser = new IncrementalMarkdownParser(text => parseGfm(text, true))
   private generation = -1
   private frozenCount = 0
   private frozenElements: ReactNode[] = []

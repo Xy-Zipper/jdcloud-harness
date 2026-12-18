@@ -108,6 +108,10 @@ function runtimeServer() {
       session.active = false
       return new Response(null, { status: 204 })
     }
+    if (url.pathname.endsWith('/api/runtime/knowledge/retrieve')) {
+      if (typeof init?.body !== 'string') throw new Error('missing knowledge request')
+      return Response.json(JSON.parse(init.body))
+    }
     if (url.pathname.endsWith('/api/runtime/projects')) {
       return Response.json({ projects: [{ id: 'project-sales', name: 'Sales' }] })
     }
@@ -410,7 +414,23 @@ describe('Ontology authentication controller', () => {
     expect(messages).toMatchSnapshot()
   })
 
-  it('refreshes model context inside the same conversation after object permissions change', async () => {
+  it('binds both knowledge calls to the selected project', async () => {
+    const server = runtimeServer()
+    const { ctx, browserSession } = await boot(server.fetcher)
+    const request = browserRequest(browserCookie(browserSession))
+    const context = { projectId: 'project-sales', projectName: 'Sales', mode: 'runtime' as const }
+    await browserSession.run(request, () => ctx.ontologyAuthController.importSession({
+      ...server.transferFor('bob'), context,
+    }, AbortSignal.timeout(1_000)))
+    const filters = [{ field: 'metadata.area', operator: 'eq', value: '湖南省' }]
+    for (const options of [{ describe: true }, { filters }]) {
+      await expect(browserSession.run(request, () =>
+        ctx.ontologyAuthController.searchKnowledge('A政策', AbortSignal.timeout(1_000), options)))
+        .resolves.toEqual({ projectId: context.projectId, question: 'A政策', ...options })
+    }
+  })
+
+  it.each(['object', 'knowledge'])('refreshes model context after %s permissions change', async (kind) => {
     const server = runtimeServer()
     const { ctx, browserSession } = await boot(server.fetcher)
     const request = browserRequest(browserCookie(browserSession))
@@ -437,9 +457,11 @@ describe('Ontology authentication controller', () => {
     ctx.provide('sessions', { get: () => session, flush: () => Promise.resolve(true) } as never)
     await browserSession.run(request, () => controller.login({ username: 'bob', password: 'password123' }, AbortSignal.timeout(1_000)))
     await browserSession.run(request, () => controller.claimOwned('session', sessionId))
-    await browserSession.run(request, () => controller.requestAuthenticated({
-      method: 'POST', path: '/api/runtime/projects/project-sales/objects/order/query', body: { page: 1, pageSize: 1 },
-    }, AbortSignal.timeout(1_000)))
+    await browserSession.run(request, () => kind === 'knowledge'
+      ? controller.searchKnowledge('资料', AbortSignal.timeout(1_000))
+      : controller.requestAuthenticated({
+        method: 'POST', path: '/api/runtime/projects/project-sales/objects/order/query', body: { page: 1, pageSize: 1 },
+      }, AbortSignal.timeout(1_000)))
     const admit = (id: SessionId) => browserSession.run(request, () => ctx.waterfall('api-session/prompt-admission', {
       sessionId: id, signal: AbortSignal.timeout(1_000),
     }, () => Promise.resolve()))

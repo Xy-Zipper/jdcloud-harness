@@ -189,7 +189,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_execute_action`
 
-Execute one prepared Ontology Action by invocation id without accepting replacement parameters.
+Submit one prepared Action by invocation id. If requiresConfirmation is true, this creates an administrator review ticket. A pending ticket has not executed.
 
 ```json
 {
@@ -317,7 +317,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_list_objects`
 
-List published Object Types and enabled inference rules in one authorized Ontology Project.
+列出已授权本体项目中已发布的对象类型、已启用的推导规则，以及允许 Agent 申请的已发布工作流。
 
 ```json
 {
@@ -351,7 +351,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_list_workflows`
 
-列出所选项目允许 Agent 申请的已发布工作流。申请时使用返回的版本和命名输入。
+列出所选项目允许 Agent 申请的已发布工作流；这些工作流也会包含在 ontology_list_objects 的结果中。申请时使用返回的版本和命名输入。
 
 ```json
 {
@@ -456,7 +456,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_request_workflow`
 
-用户要求运行工作流时，向管理员提交一次审批申请并报告工单号。通过后才能启动运行，待审期间请勿重复提交。
+当用户请求匹配已列出的工作流时，向管理员提交该已发布项目工作流的审批申请。缺少必填输入时先询问用户。报告工单号；仅审批通过后才能启动运行，待审期间请勿重复提交。
 
 ```json
 {
@@ -539,6 +539,39 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
     "question": {
       "type": "string",
       "description": "The user’s document search question, with any follow-up reference resolved."
+    },
+    "describe": {
+      "type": "boolean",
+      "description": "Return available file and property fields without excerpts or values. Omit filters."
+    },
+    "filters": {
+      "type": "array",
+      "description": "Up to 8 conditions, all required before ranking. Use exact field keys from discovery.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "operator": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "contains"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "description": "Literal text. Use eq for numbers and booleans written as text."
+          }
+        },
+        "required": [
+          "field",
+          "operator",
+          "value"
+        ]
+      }
     }
   },
   "required": [

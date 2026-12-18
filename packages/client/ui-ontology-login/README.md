@@ -39,7 +39,7 @@ The full assistant accepts `mode: 'runtime'` in the same Project context and ret
 
 After object permissions change, the full assistant checks the active account and accepts the next question in the same conversation. The model starts with fresh context for the updated permissions.
 
-When the Runtime reports row or field restrictions in an Object result, the conversation displays a notice below the answer. Signed-in visitors can open the Ontology workbench to request the visible field's original value or access to all rows. Shared-key Skill visits show the restriction and require an individual login to request access.
+When the Runtime reports row or field restrictions in an Object result, the conversation displays a notice below the answer. The notice shows the exact masked fields returned by the current object read and never fills gaps from earlier answers. Signed-in visitors can open the Ontology workbench to request the visible field's original value or access to all rows. Shared-key Skill visits show the restriction and require an individual login to request access.
 
 The administrative Skills page follows the selected project in the Ontology workbench. In standalone Harness, the project picker opens one project's Skills. The publication panel includes API key management, request and response fields, and copyable JSON and SSE examples for the selected Skill.
 

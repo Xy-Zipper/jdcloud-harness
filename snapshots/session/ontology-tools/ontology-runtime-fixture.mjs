@@ -30,7 +30,7 @@ export function apply(ctx) {
     currentModelingContext: () => Promise.resolve(undefined),
     requestAuthenticated(request) {
       if (request.method === 'GET' && request.path === '/api/runtime/projects/project-sales/workflows') {
-        return Promise.resolve({ items: [{ id: 'notify', name: 'Review', version: 1, inputs: [{ key: 'area', label: 'Area', type: 'string', required: true }] }] })
+        return Promise.resolve({ items: [{ id: 'notify', name: 'Review', description: 'Review requests by area', version: 1, inputs: [{ key: 'area', label: 'Area', type: 'string', required: true }] }] })
       }
       if (request.method === 'POST' && request.path === '/api/runtime/projects/project-sales/workflows/notify/requests'
         && request.body.inputs.area === 'East' && request.body.version === 1 && request.body.idempotencyKey) {
@@ -124,12 +124,15 @@ export function apply(ctx) {
           projectId: 'project-sales',
           actionTypeId: 'action-update-order',
           actionKind: 'object',
-          expiresAt: '2026-10-10T23:00:00Z',
-          requiresConfirmation: true,
+          expiresAt: '2099-10-10T23:00:00Z',
+          requiresConfirmation: true, requiresAdminReview: true,
           summary: 'Update order order-snapshot',
           affectedObjects: [{ objectTypeId: 'object-order', primaryKey: 'order-snapshot' }],
           status: 'prepared',
         })
+      }
+      if (request.method === 'POST' && request.path === '/api/runtime/action-invocations/invocation-snapshot/execute' && request.body === undefined) {
+        return Promise.resolve({ invocationId: 'invocation-snapshot', projectId: 'project-sales', status: 'pending', requestId: 'action-snapshot' })
       }
       throw new Error(`ontology-runtime-fixture: unexpected request ${request.method} ${request.path}`)
     },

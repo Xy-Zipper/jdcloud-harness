@@ -26,7 +26,7 @@ export async function answerUsingSkillObjects(
   signal: AbortSignal,
 ): Promise<string> {
   const tools = createOntologyReadTools((request, toolSignal) =>
-    ctx.ontologyAuthController.readSkillObjects(access, '', access.credential, request, toolSignal))
+    ctx.ontologyAuthController.readSkillObjects(access, '', access.credential, request, toolSignal), { workflows: false })
   const byName = new Map(tools.map(tool => [tool.name, tool]))
   const pipeline = new ToolExecutionPipeline(ctx, { get: name => byName.get(name) })
   const schemas = tools.map(({ name, description, parameters }) => ({ name, description, parameters }))

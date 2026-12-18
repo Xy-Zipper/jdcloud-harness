@@ -50,7 +50,7 @@ kind: "package-reference"
 
 已认证的内嵌父页面可以通过 Client Remote 桥调用 `importSession()`，传入新签发的 Runtime Token 对。Host 通过 `/api/runtime/auth/current` 校验 Access Token，拒绝身份不一致的请求，并只替换当前 Browser Session 的 credential record。该方法只返回脱敏状态，不会向调用方返回任一种 Token。
 
-Host 为调用对象、动作或工作流 Runtime 接口的会话记录授权版本。调用方已选择项目时，工作流发现、申请和回执查询只能使用该项目。权限变化时，模型上下文保留系统提示词和用户提问的文本，后续提问可以指向此前提及的记录，并按当前权限重新查询。原账号可见已保存的聊天记录。
+Host 为调用对象、动作、工作流或知识检索 Runtime 接口的会话记录授权版本。文件属性发现与条件检索均使用当前登录身份和已选项目。调用方已选择项目时，工作流发现、申请和回执查询只能使用该项目。权限变化时，模型上下文保留系统提示词和用户提问的文本，后续提问可以指向此前提及的记录，并按当前权限重新查询。原账号可见已保存的聊天记录。
 
 已发布 Skill 通过 `readSkillObjects()` 发送只读请求，并附带所属项目、发布版本和授权版本。Ontology 服务校验接入凭证后应用密钥主体或登录账号的权限。`skillLogin()` 将账号密码或中转 Token 换成 Skill 登录会话，也可使用当前 Skill 会话凭证续期。
 

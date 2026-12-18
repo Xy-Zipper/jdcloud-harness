@@ -183,7 +183,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_execute_action`
 
-Execute one prepared Ontology Action by invocation id without accepting replacement parameters.
+Submit one prepared Action by invocation id. If requiresConfirmation is true, this creates an administrator review ticket. A pending ticket has not executed.
 
 ```json
 {
@@ -311,7 +311,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_list_objects`
 
-List published Object Types and enabled inference rules in one authorized Ontology Project.
+List published Object Types, enabled inference rules, and published workflows open to Agent requests in one authorized Ontology Project.
 
 ```json
 {
@@ -345,7 +345,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_list_workflows`
 
-List published workflows open to Agent requests in the selected Project. Use the returned version and named inputs.
+List published workflows open to Agent requests in the selected Project. These workflows are also included in ontology_list_objects. Use the returned version and named inputs.
 
 ```json
 {
@@ -450,7 +450,7 @@ Source: [`packages/ontology/tool-ontology/src/index.ts`](../packages/ontology/to
 
 ### `ontology_request_workflow`
 
-Submit one workflow for administrator approval when the user asks to run it. Report the ticket id. Only approval can start the run. Do not resubmit a pending request.
+Submit one published project workflow for administrator approval when the user request matches a listed workflow. Ask for missing required inputs first. Report the ticket id. Only approval can start the run. Do not resubmit a pending request.
 
 ```json
 {
@@ -533,6 +533,39 @@ Search RAGFlow for relevant chunks of accessible Ontology project files. Returns
     "question": {
       "type": "string",
       "description": "The user’s document search question, with any follow-up reference resolved."
+    },
+    "describe": {
+      "type": "boolean",
+      "description": "Return available file and property fields without excerpts or values. Omit filters."
+    },
+    "filters": {
+      "type": "array",
+      "description": "Up to 8 conditions, all required before ranking. Use exact field keys from discovery.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "field": {
+            "type": "string"
+          },
+          "operator": {
+            "type": "string",
+            "enum": [
+              "eq",
+              "contains"
+            ]
+          },
+          "value": {
+            "type": "string",
+            "description": "Literal text. Use eq for numbers and booleans written as text."
+          }
+        },
+        "required": [
+          "field",
+          "operator",
+          "value"
+        ]
+      }
     }
   },
   "required": [

@@ -15,7 +15,7 @@ const permissionChangeInstruction = [
  * @returns whether the tool reads protected Object or Action data.
  */
 export function isOntologyObjectTool(name: string): boolean {
-  return /^ontology_(?:list_objects|describe_object|query_objects|get_object|traverse_link|run_rule)$/.test(name)
+  return /^ontology_(?:list_objects|describe_object|query_objects|get_object|traverse_link|run_rule|search_knowledge)$/.test(name)
     || /^ontology_(?:describe_action|prepare_action|execute_action|list_workflows|request_workflow|get_workflow_request)$/.test(name)
 }
 
@@ -26,7 +26,7 @@ export function isOntologyObjectTool(name: string): boolean {
  */
 export function resetOntologyObjectHistory(session: Session): SessionSeq | undefined {
   const nodes = [...session.surface.nodes]
-  // oxlint-disable-next-line typescript/no-deprecated -- Read only the surviving head to preserve the system prompt.
+  // Read only the surviving head to preserve the system prompt.
   if (nodes[0] !== undefined && session.eventAt(nodes[0])?.type === 'system/message') nodes.shift()
   const startSeq = nodes[0]
   const endSeq = nodes.at(-1)

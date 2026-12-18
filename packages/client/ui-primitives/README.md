@@ -191,6 +191,8 @@ The package enforces one separation: presentational React atoms with zero Cordis
 
 ### Streaming markdown
 
+If GFM leaves a table as a standalone paragraph, `MarkdownText` can correct a delimiter row with too many or too few cells. The header and complete data rows must agree on the column count, and the corrected delimiter must fit in the original line. The renderer preserves the message text and source offsets. While a reply streams, a partial final row can follow a complete row without reverting the table to plain text.
+
 While a reply streams, `MarkdownText` parses incrementally: all but the trailing two blocks freeze as cached React elements and only the source tail re-parses per chunk, so per-chunk work tracks the tail instead of the whole reply. A final unclosed top-level fence keeps its parsed code node and sends only the last completed line plus the current partial line through the same GFM grammar; a closing fence or ambiguous parse returns to the ordinary tail path. Highlighting likewise resumes from saved Shiki grammar state and publishes only newly completed lines plus the mutable tail. `CodeBlock` seals completed lines into fixed-size React groups, reuses earlier groups, and retains the whole highlighted tree across settlement when code and language are unchanged. The settled full parse still resolves references that crossed the freeze boundary.
 
 ### Geometry and overflow

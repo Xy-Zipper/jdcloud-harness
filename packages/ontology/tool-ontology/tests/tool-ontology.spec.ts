@@ -6,7 +6,7 @@ import { Session, SessionId } from '@deepseek-ai/dsh-session'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime from '@deepseek-ai/dsh-tools'
 import type { ToolExecutionFailure, ToolExecutionResult } from '@deepseek-ai/dsh-tools'
-import ApprovalService, { type ApprovalOutcome, type ApprovalRequest } from '@deepseek-ai/dsh-user-approval'
+import ApprovalService from '@deepseek-ai/dsh-user-approval'
 import SkillRegistry from '@deepseek-ai/dsh-skill'
 import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
@@ -23,7 +23,11 @@ interface FixtureOptions {
   readonly requiresConfirmation?: boolean
   readonly invocationStatus?: 'prepared' | 'executing' | 'succeeded' | 'failed'
   readonly invocationResponse?: unknown
-  readonly approvalOutcome?: ApprovalOutcome
+  readonly approvalPolicy?: 'never' | 'ask'
+  readonly legacy?: boolean
+  readonly wrongReceipt?: boolean
+  readonly expired?: boolean
+  readonly requestId?: string
   readonly executeError?: Error
   readonly actionResponse?: unknown
   readonly modelingProjectId?: string
@@ -50,7 +54,7 @@ async function fixture(options: FixtureOptions = {}) {
     if (request.path === '/api/runtime/projects/project-sales/rules/by-order/run') return { outputNodeId: 'end', output: [{ count: 4 }], entityReads: 1, stepsExecuted: 3 }
     if (request.path.includes('/workflow') && 'workflowResponse' in options) return options.workflowResponse
     if (request.path === '/api/runtime/projects/project-sales/workflows') {
-      return { items: [{ id: 'report', name: '核查提醒', version: 2, inputs: [{ key: 'area', type: 'string', label: '范围', required: true }] }] }
+      return { items: [{ id: 'report', name: '核查提醒', description: '按区域生成核查提醒', version: 2, inputs: [{ key: 'area', type: 'string', label: '范围', required: true }] }] }
     }
     if (request.path === '/api/runtime/projects/project-sales/workflows/report/requests') return { id: 'ticket', status: 'pending' }
     if (request.path === '/api/runtime/projects/project-sales/workflow-requests/ticket') {
@@ -140,13 +144,17 @@ async function fixture(options: FixtureOptions = {}) {
       return {
         invocationId: 'invocation-1', projectId: 'project-sales', actionTypeId: 'action-update-order',
         actionKind: 'object', releaseVersion: 'release-1', authorizationVersion: '1',
-        expiresAt: '2026-10-10T12:05:00Z', requiresConfirmation: options.requiresConfirmation ?? true,
+        expiresAt: options.expired ? '2020-01-01T00:00:00Z' : '2099-01-01T00:00:00Z', requiresConfirmation: options.requiresConfirmation ?? true,
         summary: '更新订单 order-1', affectedObjects: [{ objectTypeId: 'object-order', primaryKey: 'order-1' }],
-        status: invocationStatus,
+        ...options.legacy ? {} : { requiresAdminReview: options.requiresConfirmation ?? true },
+        requestId: options.requestId, status: invocationStatus,
       }
     }
     if (request.path.endsWith('/execute')) {
       if (options.executeError !== undefined) throw options.executeError
+      if (options.requiresConfirmation !== false) return {
+        invocationId: 'invocation-1', status: 'pending', requestId: 'action-demo', projectId: options.wrongReceipt ? 'other' : 'project-sales',
+      }
       invocationStatus = 'succeeded'
       return { invocationId: 'invocation-1', status: 'succeeded', result: { operation: 'update' } }
     }
@@ -162,11 +170,9 @@ async function fixture(options: FixtureOptions = {}) {
   await ctx.plugin(SystemPrompt)
   await ctx.plugin(SessionProjectionRegistry)
   await ctx.plugin(ToolRuntime)
-  await ctx.plugin(ApprovalService)
-  const approvalRequests = vi.fn<(approval: ApprovalRequest) => Promise<ApprovalOutcome>>(
-    () => Promise.resolve(options.approvalOutcome ?? 'allowed-once'),
-  )
-  ctx.on('approval/request', approvalRequests)
+  await ctx.plugin(ApprovalService, { policy: options.approvalPolicy ?? 'never' })
+  const technicalApproval = vi.fn(async () => 'rejected' as const)
+  ctx.on('approval/request', technicalApproval)
   const fiber = await ctx.plugin(ontologyTool)
   const session = Session.create(SessionId('ontology-tool-approval'))
   session.append('turn/start', { turn: 1 })
@@ -179,7 +185,7 @@ async function fixture(options: FixtureOptions = {}) {
     agent,
     signal: new AbortController().signal,
   })
-  return { approvalRequests, ctx, execute, fiber, requestAuthenticated, searchKnowledge, session }
+  return { technicalApproval, ctx, execute, fiber, requestAuthenticated, searchKnowledge, session }
 }
 
 function value(result: ToolExecutionResult) {
@@ -222,7 +228,9 @@ describe('Ontology tools', () => {
   it('submits a single workflow ticket and distinguishes approval from execution', async () => {
     const { execute, requestAuthenticated } = await fixture()
     const scope = { project_id: 'project-sales' }
-    expect(value(await execute('ontology_list_workflows', scope))).toMatchObject({ items: [{ id: 'report', version: 2 }] })
+    expect(value(await execute('ontology_list_workflows', scope))).toMatchObject({
+      items: [{ id: 'report', description: '按区域生成核查提醒', version: 2 }],
+    })
     const args = { ...scope, workflow_id: 'report', version: 2, reason: '复核', inputs: { area: '西区' } }
     expect(value(await execute('ontology_request_workflow', args))).toEqual({ id: 'ticket', status: 'pending' })
     const submitted = requestAuthenticated.mock.calls.at(-1)?.[0]
@@ -244,6 +252,51 @@ describe('Ontology tools', () => {
     const { execute } = await fixture({ workflowResponse: { id: 'wrong', status: 'approved' } })
     expect((await execute('ontology_list_workflows', { project_id: 'project-sales' })).isError).toBe(true)
     expect((await execute('ontology_get_workflow_request', { project_id: 'project-sales', request_id: 'ticket' })).isError).toBe(true)
+  })
+
+  it('offers matching published workflows during object discovery with a domain-neutral routing rule', async () => {
+    const { execute } = await fixture()
+    const result = value(await execute('ontology_list_objects', { project_id: 'project-sales' }))
+    expect(result).toMatchObject({
+      objects: [{ id: 'object-order' }],
+      agentWorkflows: [{
+        id: 'report', name: '核查提醒', description: '按区域生成核查提醒', version: 2,
+        inputs: [{ key: 'area', label: '范围', type: 'string', required: true }],
+      }],
+    })
+    expect(result).toHaveProperty('workflowGuidance', expect.stringContaining('agentWorkflows'))
+    expect(result).not.toHaveProperty('agentRuleGuidance')
+  })
+
+  it('keeps object discovery compact when no Agent workflows are published', async () => {
+    const { execute } = await fixture({ workflowResponse: { items: [] } })
+    const result = value(await execute('ontology_list_objects', { project_id: 'project-sales' }))
+    expect(result).not.toHaveProperty('agentWorkflows')
+    expect(result).not.toHaveProperty('workflowGuidance')
+  })
+
+  it('accepts date and datetime workflow inputs during discovery', async () => {
+    const { execute } = await fixture({
+      workflowResponse: {
+        items: [{
+          id: 'daily', name: '日报', version: 1,
+          inputs: [
+            { key: 'day', label: '日期', type: 'date', required: true },
+            { key: 'at', label: '时间', type: 'datetime', required: false },
+          ],
+        }],
+      },
+    })
+    const result = value(await execute('ontology_list_workflows', { project_id: 'project-sales' }))
+    expect(result).toMatchObject({
+      items: [{
+        id: 'daily',
+        inputs: [
+          { key: 'day', type: 'date' },
+          { key: 'at', type: 'datetime' },
+        ],
+      }],
+    })
   })
 
   it('presents exact RAGFlow citations and valid Ontology join keys from the signed-in search', async () => {
@@ -274,6 +327,28 @@ describe('Ontology tools', () => {
     }]) }])
     expect(failure(await execute('ontology_search_knowledge', { question: '  ' })).error.info?.code).toBe('INVALID_ARGS')
     expect(searchKnowledge).toHaveBeenCalledOnce()
+  })
+
+  it('discovers readable fields, narrows retrieval and passes attributed evidence to the model', async () => {
+    const field = { field: 'metadata.area', label: 'area', type: 'text' }
+    const { execute, searchKnowledge } = await fixture({ knowledgeResponse: { fields: [{ ...field, value: 'not public before search' }] } })
+    const request = { question: '湖南的 A 政策' }
+    const discovery = await execute('ontology_search_knowledge', { ...request, describe: true })
+    expect(value(discovery)).toEqual({ fields: [field] })
+    expect(discovery.content).toEqual([{ type: 'text', text: JSON.stringify({ fields: [field] }) }])
+    expect(searchKnowledge).toHaveBeenCalledWith(request.question, expect.any(AbortSignal), { describe: true })
+    const filters = [{ field: 'metadata.area', operator: 'eq', value: '湖南省' }]
+    const attributes = [{ field: field.field, label: 'area', value: '湖南省' }, { field: 'property.p.docs.code', label: '文件 · 文号', value: '0007' }]
+    const source = { citationId: 'R-1234567890', projectId: 'p', fileId: 'f', fileName: 'A.pdf', knowledgeBaseId: 'kb', documentId: 'doc',
+      chunkId: 'chunk', mediaType: 'application/pdf', nodeIds: [], text: '适用范围', attributes }
+    searchKnowledge.mockResolvedValueOnce({ sources: [source] })
+    const result = await execute('ontology_search_knowledge', { ...request, filters })
+    expect(searchKnowledge).toHaveBeenLastCalledWith(request.question, expect.any(AbortSignal), { filters })
+    expect(value(result)).toEqual([source])
+    const block = result.content[0]
+    expect(block?.type === 'text' && block.text).toContain(JSON.stringify(attributes))
+    expect(failure(await execute('ontology_search_knowledge', { ...request, describe: true, filters })).error.info?.code).toBe('INVALID_ARGS')
+    expect(searchKnowledge).toHaveBeenCalledTimes(2)
   })
 
   it('describes required and optional Action parameters before preparation', async () => {
@@ -363,9 +438,9 @@ describe('Ontology tools', () => {
       ],
     }]
     const { execute } = await fixture({ agentRules })
-    expect(value(await execute('ontology_list_objects', { project_id: 'project-sales' }))).toMatchObject({
-      agentRules, agentRuleGuidance: expect.stringContaining('up to the done target'),
-    })
+    const result = value(await execute('ontology_list_objects', { project_id: 'project-sales' }))
+    expect(result).toMatchObject({ agentRules })
+    expect(result).toHaveProperty('agentRuleGuidance', expect.stringContaining('up to the done target'))
   })
 
   it('runs a discovered server rule with one authorized read request', async () => {
@@ -409,8 +484,8 @@ describe('Ontology tools', () => {
       project_id: 'project-sales', link_type_id: 'link-order-customer',
       direction: 'outgoing', source_primary_key: 'order-1',
     }))).toMatchObject({ linkTypeId: 'link-order-customer', direction: 'outgoing' })
-    expect(requestAuthenticated).toHaveBeenCalledTimes(6)
-    expect(requestAuthenticated.mock.calls[3]?.[0]).toMatchObject({
+    expect(requestAuthenticated).toHaveBeenCalledTimes(7)
+    expect(requestAuthenticated.mock.calls[4]?.[0]).toMatchObject({
       body: {
         page: 1, pageSize: 20,
         filters: [{ propertyId: 'property-order-id', operator: 'eq', value: 'order-1' }],
@@ -418,8 +493,8 @@ describe('Ontology tools', () => {
     })
   })
 
-  it('prepares immutable Action input and executes only the returned invocation id', async () => {
-    const { approvalRequests, execute, requestAuthenticated } = await fixture()
+  it.each(['never', 'ask'] as const)('submits one administrator ticket under %s without a technical approval prompt', async (approvalPolicy) => {
+    const { technicalApproval, execute, requestAuthenticated } = await fixture({ approvalPolicy })
     expect(value(await execute('ontology_prepare_action', {
       project_id: 'project-sales', action_type_id: 'action-update-order',
       parameters: { orderId: 'order-1', status: 'approved' },
@@ -435,7 +510,7 @@ describe('Ontology tools', () => {
     expect((prepare?.body as { idempotencyKey?: string } | undefined)?.idempotencyKey).toMatch(/^[0-9a-f-]{36}$/)
 
     expect(value(await execute('ontology_execute_action', { invocation_id: 'invocation-1' }))).toEqual({
-      invocationId: 'invocation-1', status: 'succeeded', result: { operation: 'update' },
+      invocationId: 'invocation-1', status: 'pending', requestId: 'action-demo', projectId: 'project-sales',
     })
     expect(requestAuthenticated.mock.calls[1]?.[0]).toEqual({
       method: 'GET', path: '/api/runtime/action-invocations/invocation-1',
@@ -443,46 +518,59 @@ describe('Ontology tools', () => {
     expect(requestAuthenticated.mock.calls[2]?.[0]).toEqual({
       method: 'POST', path: '/api/runtime/action-invocations/invocation-1/execute',
     })
-    expect(approvalRequests).toHaveBeenCalledOnce()
-    const approval = approvalRequests.mock.calls[0]?.[0]
-    expect(approval?.toolName).toBe('ontology_execute_action')
-    expect(approval?.reason).toContain('更新订单 order-1')
-    expect(approval?.reason).toContain('object-order "order-1"')
+    expect(technicalApproval).not.toHaveBeenCalled()
   })
 
   it('executes an Action without prompting when Runtime marks confirmation unnecessary', async () => {
-    const { approvalRequests, execute, requestAuthenticated } = await fixture({ requiresConfirmation: false })
+    const { technicalApproval, execute, requestAuthenticated } = await fixture({ requiresConfirmation: false })
 
     expect(value(await execute('ontology_execute_action', { invocation_id: 'invocation-1' }))).toMatchObject({
       invocationId: 'invocation-1', status: 'succeeded',
     })
     expect(requestAuthenticated.mock.calls.map(call => call[0].method)).toEqual(['GET', 'POST'])
-    expect(approvalRequests).not.toHaveBeenCalled()
+    expect(technicalApproval).not.toHaveBeenCalled()
   })
 
-  it('does not dispatch execution when the user rejects the Runtime preview', async () => {
-    const { approvalRequests, execute, requestAuthenticated } = await fixture({ approvalOutcome: 'rejected' })
-
+  it('stops before submitting a review to an older server', async () => {
+    const { execute, requestAuthenticated } = await fixture({ legacy: true })
     const result = await execute('ontology_execute_action', { invocation_id: 'invocation-1' })
+    expect(failure(result).error.info?.code).toBe('ONTOLOGY_REVIEW_UNAVAILABLE')
+    expect(requestAuthenticated.mock.calls.map(call => call[0].method)).toEqual(['GET'])
+  })
 
-    expect(result.isError).toBe(true)
-    expect(JSON.stringify(result.content)).toContain('the user rejected tool')
-    expect(approvalRequests).toHaveBeenCalledOnce()
+  it('rejects a receipt from a different project', async () => {
+    const { execute } = await fixture({ wrongReceipt: true })
+    const result = await execute('ontology_execute_action', { invocation_id: 'invocation-1' })
+    expect(failure(result).error.info?.code).toBe('ONTOLOGY_RUNTIME_INVALID_RESPONSE')
+  })
+
+  it('recovers a pending ticket after the submission deadline without sending another request', async () => {
+    const { execute, requestAuthenticated } = await fixture({ expired: true, requestId: 'action-existing' })
+    const result = await execute('ontology_execute_action', { invocation_id: 'invocation-1' })
+    expect(value(result)).toMatchObject({ status: 'pending', requestId: 'action-existing' })
+    expect(requestAuthenticated.mock.calls.map(call => call[0].method)).toEqual(['GET'])
+  })
+
+  it('does not present or run an expired action', async () => {
+    const { technicalApproval, execute, requestAuthenticated } = await fixture({ expired: true })
+    const result = await execute('ontology_execute_action', { invocation_id: 'invocation-1' })
+    expect(failure(result).error.info?.code).toBe('ONTOLOGY_ACTION_EXPIRED')
+    expect(technicalApproval).not.toHaveBeenCalled()
     expect(requestAuthenticated.mock.calls.map(call => call[0].method)).toEqual(['GET'])
   })
 
   it('fails closed before approval when an Invocation is no longer prepared', async () => {
-    const { approvalRequests, execute, requestAuthenticated } = await fixture({ invocationStatus: 'succeeded' })
+    const { technicalApproval, execute, requestAuthenticated } = await fixture({ invocationStatus: 'succeeded' })
 
     const result = await execute('ontology_execute_action', { invocation_id: 'invocation-1' })
 
     expect(failure(result).error.info?.code).toBe('ONTOLOGY_ACTION_NOT_PREPARED')
-    expect(approvalRequests).not.toHaveBeenCalled()
+    expect(technicalApproval).not.toHaveBeenCalled()
     expect(requestAuthenticated.mock.calls.map(call => call[0].method)).toEqual(['GET'])
   })
 
   it('rechecks Invocation state and rejects a sequential duplicate without another write', async () => {
-    const { execute, requestAuthenticated } = await fixture()
+    const { execute, requestAuthenticated } = await fixture({ requiresConfirmation: false })
 
     expect((await execute('ontology_execute_action', { invocation_id: 'invocation-1' })).isError).toBe(false)
     const duplicate = await execute('ontology_execute_action', { invocation_id: 'invocation-1' })
@@ -491,23 +579,23 @@ describe('Ontology tools', () => {
     expect(requestAuthenticated.mock.calls.map(call => call[0].method)).toEqual(['GET', 'POST', 'GET'])
   })
 
-  it('shows the Runtime rejection when authorization changes during confirmation', async () => {
-    const { approvalRequests, execute, requestAuthenticated } = await fixture({
+  it('shows the Runtime rejection when authorization changes before submission', async () => {
+    const { technicalApproval, execute, requestAuthenticated } = await fixture({
       executeError: new Error('Project access was revoked'),
     })
 
     const result = await execute('ontology_execute_action', { invocation_id: 'invocation-1' })
 
-    expect(approvalRequests).toHaveBeenCalledOnce()
+    expect(technicalApproval).not.toHaveBeenCalled()
     expect(failure(result).error.info?.code).toBe('ONTOLOGY_RUNTIME_REQUEST_FAILED')
     expect(JSON.stringify(result.content)).toContain('Project access was revoked')
     expect(requestAuthenticated.mock.calls.map(call => call[0].method)).toEqual(['GET', 'POST'])
   })
 
   it('fails closed on a malformed Invocation preview', async () => {
-    const { approvalRequests, execute, requestAuthenticated } = await fixture({
+    const { technicalApproval, execute, requestAuthenticated } = await fixture({
       invocationResponse: {
-        invocationId: 'invocation-1', expiresAt: '2026-10-10T12:05:00Z', requiresConfirmation: true,
+        invocationId: 'invocation-1', expiresAt: '2099-01-01T00:00:00Z', requiresConfirmation: true,
         summary: 'bad preview', affectedObjects: [], status: 'prepared',
       },
     })
@@ -516,7 +604,7 @@ describe('Ontology tools', () => {
 
     expect(result.isError).toBe(true)
     expect(JSON.stringify(result.content)).toContain('Ontology Invocation Project id is invalid')
-    expect(approvalRequests).not.toHaveBeenCalled()
+    expect(technicalApproval).not.toHaveBeenCalled()
     expect(requestAuthenticated.mock.calls.map(call => call[0].method)).toEqual(['GET'])
   })
 

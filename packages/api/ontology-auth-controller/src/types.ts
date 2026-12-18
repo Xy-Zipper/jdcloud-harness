@@ -106,12 +106,41 @@ export const ONTOLOGY_KNOWLEDGE_TOOL = 'ontology_search_knowledge'
 /** Maximum question length in Unicode code points accepted by Runtime knowledge search. */
 export const ONTOLOGY_KNOWLEDGE_QUESTION_LIMIT = 2000
 
+/** Optional controls for a signed-in user's project search. The server owns the project scope. */
+export interface OntologyKnowledgeOptions {
+  readonly describe?: boolean
+  readonly filters?: readonly { field: string; operator: string; value: string }[]
+}
+
+/** A file or authorized object value associated with this precise source. */
+export interface OntologyKnowledgeAttribute {
+  readonly field: string
+  readonly label: string
+  readonly value: string
+}
+
+function readSourceAttributes(input: unknown): OntologyKnowledgeAttribute[] | undefined {
+  if (!Array.isArray(input) || input.length > 64) return undefined
+  const values: OntologyKnowledgeAttribute[] = []
+  for (const item of input) {
+    const attribute: unknown = item
+    if (!attribute || typeof attribute !== 'object') return undefined
+    const field = Reflect.get(attribute, 'field')
+    const label = Reflect.get(attribute, 'label')
+    const value = Reflect.get(attribute, 'value')
+    if (typeof field !== 'string' || !field || typeof label !== 'string' || typeof value !== 'string') return undefined
+    values.push({ field, label, value })
+  }
+  return values
+}
+
 /** An authorized excerpt with the same dataset and document keys used in Ontology slice datasets. */
 export interface OntologyKnowledgeSource {
   readonly citationId: string
   readonly projectId: string
   readonly fileId: string
   readonly fileName: string
+  readonly attributes?: readonly OntologyKnowledgeAttribute[]
   /** Original's location within Ontology. */
   readonly 'ontology-file-path'?: string
   readonly knowledgeBaseId: string
@@ -167,6 +196,9 @@ export function readOntologyKnowledgeSources(value: unknown): OntologyKnowledgeS
     const { citationId, projectId, fileId, fileName, knowledgeBaseId, documentId, chunkId, mediaType, nodeIds, text, page } =
       source as Record<string, unknown>
     const originalPath = Reflect.get(source, 'ontology-file-path')
+    const rawAttributes = Reflect.get(source, 'attributes')
+    const attributes = readSourceAttributes(rawAttributes)
+    if (rawAttributes !== undefined && attributes === undefined) return undefined
     if (!id(citationId) || !/^R-[a-f0-9]{10}$/u.test(citationId)
       || !id(projectId) || !id(fileId) || !id(knowledgeBaseId) || !id(documentId)
       || typeof chunkId !== 'string' || chunkId === ''
@@ -174,6 +206,7 @@ export function readOntologyKnowledgeSources(value: unknown): OntologyKnowledgeS
       || !Array.isArray(nodeIds) || !nodeIds.every(id)
       || (page !== undefined && (typeof page !== 'number' || !Number.isSafeInteger(page) || page < 1))) return undefined
     sources.push({ citationId, projectId, fileId, fileName, knowledgeBaseId, documentId, chunkId, mediaType, nodeIds, text,
+      ...(attributes === undefined ? {} : { attributes }),
       ...(typeof originalPath === 'string' && originalPath.startsWith('/') ? { 'ontology-file-path': originalPath } : {}),
       ...(page === undefined ? {} : { page }) })
   }

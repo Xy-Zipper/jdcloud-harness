@@ -27,6 +27,7 @@ import type {
   OntologyAuthStatus,
   OntologyAuthenticatedRequest,
   OntologyKnowledgeSource,
+  OntologyKnowledgeOptions,
   OntologyLoginRequest,
   OntologyModelingContext,
   OntologyProjectContext,
@@ -685,14 +686,17 @@ export class OntologyAuthController extends TypertRemoteService {
    * Search the current Ontology scope for document excerpts.
    * @param question - Search query derived from the current user turn.
    * @param signal - Caller cancellation.
-   * @returns Runtime JSON containing only the permitted sources.
+   * @param options - Discover authorized fields or narrow the document set before ranking.
+   * @returns Runtime JSON containing field definitions or permitted excerpts.
    */
-  async searchKnowledge(question: string, signal: AbortSignal): Promise<unknown> {
+  async searchKnowledge(question: string, signal: AbortSignal, options?: OntologyKnowledgeOptions): Promise<unknown> {
     return this.withRuntimeToken(signal, (token, projectId, operationSignal) =>
       this.client().requestAuthenticated(token, {
         method: 'POST', path: '/api/runtime/knowledge/retrieve',
-        body: { question, ...(projectId === undefined ? {} : { projectId }) },
-      }, operationSignal), 28_000)
+        body: { question, ...(projectId === undefined ? {} : { projectId }),
+          ...(options?.describe ? { describe: true } : {}),
+          ...(options?.filters === undefined ? {} : { filters: options.filters }) },
+      }, operationSignal), 28_000, true)
   }
 
   /**
