@@ -400,11 +400,20 @@ function readObjectRecord(value: unknown): OntologyObjectRecord {
   }
 }
 
+const workflowInputTypes = ['string', 'number', 'boolean', 'date', 'datetime'] as const
+
+/** Caller-supplied input type accepted by the workflow tool. */
+type OntologyWorkflowInputType = typeof workflowInputTypes[number]
+
+function isWorkflowInputType(value: string): value is OntologyWorkflowInputType {
+  return (workflowInputTypes as readonly string[]).includes(value)
+}
+
 /** One caller-supplied input on a published workflow available to the Agent. */
 export interface OntologyWorkflowInput {
   readonly key: string
   readonly label: string
-  readonly type: 'string' | 'number' | 'boolean' | 'date' | 'datetime'
+  readonly type: OntologyWorkflowInputType
   readonly required: boolean
   readonly default?: JsonValue
 }
@@ -429,7 +438,7 @@ export function readWorkflows(value: unknown): { readonly items: readonly Ontolo
     const inputs = requireArray(item.inputs, 'inputs').map((raw) => {
       const input = requireRecord(raw, 'input')
       const type = requireString(input.type, 'type')
-      if (!['string', 'number', 'boolean', 'date', 'datetime'].includes(type)) throw new Error('Invalid workflow input type')
+      if (!isWorkflowInputType(type)) throw new Error('Invalid workflow input type')
       const workflowInput: OntologyWorkflowInput = {
         key: requireId(input.key, 'key'), label: requireString(input.label, 'label'), type,
         required: requireBoolean(input.required, 'required'),
