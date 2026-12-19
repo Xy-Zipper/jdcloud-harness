@@ -409,8 +409,7 @@ async function sessionFile(ctx: Context, request: Request): Promise<Response> {
       const opening = await iterator.next()
       if (opening.done || opening.value.type !== 'snapshot') throw new Error('Session file read did not open with a snapshot')
       const workspaceRoot = requiredValue(opening.value.header.cwd, 'Session has no workspace directory')
-      const file = await ctx.workspaceFiles.read({ sessionId, workspaceRoot }, path, {}, request.signal)
-      if (!file.eof) throw badRequest('File exceeds the complete text preview limit')
+      const file = await ctx.workspaceFiles.readCompleteText({ sessionId, workspaceRoot }, path, request.signal)
       return { path, text: file.text, version: file.version }
     } finally {
       await iterator.return?.()

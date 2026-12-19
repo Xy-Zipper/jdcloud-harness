@@ -70,6 +70,32 @@ describe('workspaceFiles.read — the happy path', () => {
   })
 })
 
+describe('workspaceFiles.readCompleteText', () => {
+  it('returns every line while previews still stop at the page boundary', async () => {
+    const text = JSON.stringify(Array.from({ length: 5100 }, (_, index) => `镜头${index}`), null, 2)
+    await writeFile(join(workspace, 'draft.json'), `${text}\n`)
+    const files = endpoint({ maxBytes: Buffer.byteLength(text) })
+    const preview = await files.read(harness.scope, 'draft.json', {}, signal())
+    expect(preview).toMatchObject({ eof: false, lines: 5000 })
+    await expect(files.readCompleteText(harness.scope, 'draft.json', signal())).resolves.toMatchObject({ text, version: preview.version })
+  })
+
+  it('counts UTF-8 bytes across all lines and strips only the last line terminator', async () => {
+    await writeFile(join(workspace, 'notes'), '图\n\n')
+    const files = endpoint({ maxBytes: 4, maxLines: 1 })
+    await expect(files.readCompleteText(harness.scope, 'notes', signal())).resolves.toMatchObject({ text: '图\n' })
+    await writeFile(join(workspace, 'notes'), '图\na\n')
+    expect(await failureOf(files.readCompleteText(harness.scope, 'notes', signal())))
+      .toEqual({ code: 'workspace-file/too-large', details: { path: 'notes', limit: 4 } })
+  })
+
+  it('rejects binary content beyond the preview', async () => {
+    await lateNul()
+    expect((await failureOf(endpoint({ maxLines: 1 }).readCompleteText(harness.scope, 'late-nul.txt', signal()))).code)
+      .toBe('workspace-file/not-text')
+  })
+})
+
 describe('workspaceFiles.read — the line window', () => {
   it('cuts the requested lines and reports that more follow', async () => {
     await twentyLines()

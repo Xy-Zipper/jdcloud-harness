@@ -6350,6 +6350,12 @@ export const SERVICE_API: readonly ServiceApiEntry[] = [
         returns: 'the page, the file\'s version at the stat before it, and whether it reaches the last line.',
       },
       {
+        signature: 'async readCompleteText(scope: WorkspaceFileScope, path: string, signal: AbortSignal): Promise<Pick<WorkspaceFileText, \'text\' | \'version\'>>',
+        description: 'Read a complete UTF-8 document in one pass under the text byte cap, independent of preview pagination.',
+        parameters: [{ name: 'scope', description: 'Session identity and workspace root.' }, { name: 'path', description: 'file resolved through the same access checks as a preview.' }, { name: 'signal', description: 'caller cancellation.' }],
+        returns: 'The version and all text except the final line terminator, as in a single preview page.',
+      },
+      {
         signature: '@Remote async readBytes( workspaceFileScope: WorkspaceFileScope, path: string, options: WorkspaceByteReadOptions, signal: AbortSignal, ): Promise<WorkspaceFileBytes>',
         description: 'Read a complete regular file or one byte range without text decoding.',
         parameters: [{ name: 'workspaceFileScope', description: 'header-derived workspace root for the Session identity on the wire.' }, { name: 'path', description: 'target path, absolute or workspace-relative; relative to the base file\'s directory when provided.' }, { name: 'options', description: 'optional base file and range; without a range the complete-file cap applies.' }, { name: 'signal', description: 'caller cancellation.' }],

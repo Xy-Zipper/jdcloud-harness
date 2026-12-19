@@ -319,7 +319,7 @@ curl.exe --request GET "http://127.0.0.1:3080/api/external/v1/sessions/history?s
 
 To attach files, first POST JSON `{ "workspaceId": "..." }` to `/api/external/v1/sessions/create` and retain `data.sessionId`. POST raw file bytes with `Content-Type: application/octet-stream` to `/api/external/v1/sessions/files/upload?sessionId=...&name=brief.pdf`. The endpoint reuses current-identity ownership checks and the Session attachment service, returns `{ code: 200, data: { receiptId, file } }`, and accepts at most 30 MiB per request. The next `/chat` may supply `fileReceiptIds: ["..."]`; receipts are accepted only by the receiving Session. Plain text chats may omit this field.
 
-Read generated artifacts through `GET /api/external/v1/sessions/file?sessionId=...&path=artifact.json`, whose `data` contains `{ path, text, version }`. This endpoint reuses Session-history ownership and Workspace file-read policies without activating an Agent. Existing preview line and byte caps apply; a partial preview is rejected instead of returning truncated content. All endpoints use this document's authentication Headers; missing files return `404`.
+Read generated artifacts through `GET /api/external/v1/sessions/file?sessionId=...&path=artifact.json`, whose `data` contains `{ path, text, version }`. This endpoint reuses Session-history ownership and Workspace file-read policies without activating an Agent. The complete text must fit within the Workspace text byte limit. Preview pagination does not limit the number of lines. Oversized files return `workspace-file/too-large` without partial content. All endpoints use this document's authentication Headers; missing files return `404`.
 
 ### Create a Session and send its first message
 

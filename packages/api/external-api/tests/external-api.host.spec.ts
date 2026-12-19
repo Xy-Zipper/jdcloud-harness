@@ -558,12 +558,14 @@ describe('external API Session files', () => {
     const follow = vi.fn(async function* () {
       try { yield snapshot() } finally { closed = true }
     })
-    const read = vi.fn(async () => ({ text: '{"plans":[]}', version: 'v1', eof: true }))
-    const ctx = context({ sessions: { follow }, files: { read } })
+    // An ordinary preview ends before the closing bracket of a long artifact.
+    const text = JSON.stringify(Array.from({ length: 5100 }, (_, index) => index), null, 2)
+    const readCompleteText = vi.fn(async () => ({ text, version: 'v1' }))
+    const ctx = context({ sessions: { follow }, files: { read: async () => ({ text: '[', eof: false }), readCompleteText } })
     const response = await fetchExternalApi(ctx, request('/api/external/v1/sessions/file?sessionId=session-files&path=artifact.json'))
     expect(response.status).toBe(200)
-    await expect(response.json()).resolves.toEqual({ code: 200, data: { path: 'artifact.json', text: '{"plans":[]}', version: 'v1' } })
-    expect(read).toHaveBeenCalledWith({ sessionId: 'session-files', workspaceRoot: '/owned/project' }, 'artifact.json', {}, expect.any(AbortSignal))
+    await expect(response.json()).resolves.toEqual({ code: 200, data: { path: 'artifact.json', text, version: 'v1' } })
+    expect(readCompleteText).toHaveBeenCalledWith({ sessionId: 'session-files', workspaceRoot: '/owned/project' }, 'artifact.json', expect.any(AbortSignal))
     expect(closed).toBe(true)
   })
 
@@ -573,7 +575,7 @@ describe('external API Session files', () => {
     })
     const read = vi.fn()
     const uploadStream = vi.fn()
-    const ctx = context({ sessions: { follow }, files: { read }, uploads: { uploadStream } })
+    const ctx = context({ sessions: { follow }, files: { readCompleteText: read }, uploads: { uploadStream } })
     const response = await fetchExternalApi(ctx, request('/api/external/v1/sessions/file?sessionId=foreign&path=secret.json'))
     expect(response.status).toBe(404)
     const upload = await fetchExternalApi(ctx, request('/api/external/v1/sessions/files/upload?sessionId=foreign', {
@@ -584,11 +586,13 @@ describe('external API Session files', () => {
     expect(uploadStream).not.toHaveBeenCalled()
   })
 
-  it('rejects a partial artifact instead of returning truncated JSON', async () => {
+  it('preserves the byte limit refusal without returning a partial artifact', async () => {
     const follow = async function* () { yield snapshot() }
-    const ctx = context({ sessions: { follow }, files: { read: async () => ({ text: '{', eof: false }) } })
+    const readCompleteText = async () => { throw new RemoteError('workspace-file/too-large', 'too large', { path: 'big.json', limit: 32 }) }
+    const ctx = context({ sessions: { follow }, files: { readCompleteText } })
     const response = await fetchExternalApi(ctx, request('/api/external/v1/sessions/file?sessionId=session-files&path=big.json'))
-    expect(response.status).toBe(400)
+    expect(response.ok).toBe(false)
+    await expect(response.json()).resolves.toMatchObject({ errorCode: 'workspace-file/too-large', details: { limit: 32 } })
   })
 
   it('stages exact raw file bytes using the existing receipt service', async () => {

@@ -300,11 +300,37 @@ export class WorkspaceFiles extends TypertRemoteService {
   ): Promise<WorkspaceFileText> {
     const { offset, limit } = this.resolvePage(range)
     const { target, info } = await this.locateFile(workspaceFileScope, path, signal)
-    const page = await this.cutPage(target, offset, limit, signal, path)
+    const page = await cutPage(this.textChunks(target, signal, path), offset, limit, this.config.maxBytes, path)
     if (page.text.includes(NUL)) {
       throw new RemoteError('workspace-file/not-text', `"${path}" contains NUL bytes`, { path })
     }
     return { ...this.statOf(target, info), offset, text: page.text, lines: page.lines, eof: page.eof }
+  }
+
+  /**
+   * Read a complete UTF-8 document in one pass under the text byte cap, independent of preview pagination.
+   * @param scope - Session identity and workspace root.
+   * @param path - file resolved through the same access checks as a preview.
+   * @param signal - caller cancellation.
+   * @returns The version and all text except the final line terminator, as in a single preview page.
+   */
+  async readCompleteText(scope: WorkspaceFileScope, path: string, signal: AbortSignal): Promise<Pick<WorkspaceFileText, 'text' | 'version'>> {
+    const { target, info } = await this.locateFile(scope, path, signal)
+    const limit = this.config.maxBytes
+    let bytes = 0
+    let text = ''
+    for await (const chunk of this.textChunks(target, signal, path)) {
+      if (!chunk) continue
+      bytes += Buffer.byteLength(chunk)
+      // Only the final LF is excluded from the returned text and its byte count.
+      if (bytes > limit + 1 || (bytes > limit && !chunk.endsWith('\n'))) {
+        throw new RemoteError('workspace-file/too-large', `"${path}" exceeds the ${limit} byte text cap`, { path, limit })
+      }
+      if (chunk.includes(NUL)) throw new RemoteError('workspace-file/not-text', `"${path}" contains NUL bytes`, { path })
+      text += chunk
+    }
+    if (text.endsWith('\n')) text = text.slice(0, -1)
+    return { text, version: info.version }
   }
 
   /**
@@ -602,10 +628,10 @@ export class WorkspaceFiles extends TypertRemoteService {
     }
   }
 
-  /** Stream the file as text and cut the page, classifying the backend's non-text refusal. */
-  private async cutPage(target: FsTarget, offset: number, limit: number, signal: AbortSignal, path: string): Promise<Page> {
+  /** Classify backend text refusals both when opening and while consuming the stream. */
+  private async *textChunks(target: FsTarget, signal: AbortSignal, path: string): AsyncIterable<string> {
     try {
-      return await cutPage(await this.ctx.fs.streamText(target, signal), offset, limit, this.config.maxBytes, path)
+      yield* await this.ctx.fs.streamText(target, signal)
     } catch (error: unknown) {
       if (isNotTextRefusal(error)) {
         throw new RemoteError('workspace-file/not-text', `"${path}" is not UTF-8 text`, { path }, { cause: error })

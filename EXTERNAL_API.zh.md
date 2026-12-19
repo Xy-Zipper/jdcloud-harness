@@ -319,7 +319,7 @@ curl.exe --request GET "http://127.0.0.1:3080/api/external/v1/sessions/history?s
 
 需附加文件时，先用 `POST /api/external/v1/sessions/create` 提交 JSON `{ "workspaceId": "..." }`，取得 `data.sessionId`；再向 `/api/external/v1/sessions/files/upload?sessionId=...&name=brief.pdf` 发送 `Content-Type: application/octet-stream` 的原始文件字节。接口复用当前身份归属检查及 Session 附件服务，返回 `{ code: 200, data: { receiptId, file } }`，请求体最大 30 MiB。随后 `/chat` 可带 `fileReceiptIds: ["..."]`，凭据仅由接收该文件的同一 Session 接受；普通文本对话可省略该字段。
 
-读取产物使用 `GET /api/external/v1/sessions/file?sessionId=...&path=创意方案.json`，响应 `data` 为 `{ path, text, version }`。接口复用 Session 历史归属和 Workspace 文件读取策略，不激活 Agent；超过现有文件预览的行数或字节上限时拒绝，不返回截断文件。所有接口沿用本页认证 Header，文件不存在返回 `404`。
+读取产物使用 `GET /api/external/v1/sessions/file?sessionId=...&path=创意方案.json`，响应 `data` 为 `{ path, text, version }`。接口复用 Session 历史归属和 Workspace 文件读取策略，不激活 Agent；完整文本受 Workspace 文本字节上限约束，行数不受预览分页影响。超限时返回 `workspace-file/too-large`，不返回部分内容。所有接口沿用本页认证 Header，文件不存在返回 `404`。
 
 ### 创建 Session 并发送第一条消息
 

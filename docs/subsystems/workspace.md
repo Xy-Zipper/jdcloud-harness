@@ -541,6 +541,15 @@ scopeOf(sessionId: SessionId, signal?: AbortSignal): Promise<WorkspaceFileScope 
 @Remote async read( workspaceFileScope: WorkspaceFileScope, path: string, range: WorkspaceFileRange, signal: AbortSignal, ): Promise<WorkspaceFileText>
 
 /**
+ * Read a complete UTF-8 document in one pass under the text byte cap, independent of preview pagination.
+ * @param scope - Session identity and workspace root.
+ * @param path - file resolved through the same access checks as a preview.
+ * @param signal - caller cancellation.
+ * @returns The version and all text except the final line terminator, as in a single preview page.
+ */
+async readCompleteText(scope: WorkspaceFileScope, path: string, signal: AbortSignal): Promise<Pick<WorkspaceFileText, 'text' | 'version'>>
+
+/**
  * Read a complete regular file or one byte range without text decoding.
  * @param workspaceFileScope - header-derived workspace root for the Session identity on the wire.
  * @param path - target path, absolute or workspace-relative; relative to the base file's directory when provided.
